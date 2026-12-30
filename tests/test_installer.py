@@ -80,6 +80,20 @@ z_positions:
     180, 400
     420, 0
 """
+VARIABLES = """[save_variables]
+filename = ~/printer_data/config/saved_variables.cfg
+"""
+RELOAD = """[gcode_macro _RELOAD_Z_OFFSET_FROM_PROBE]
+gcode:
+  {% set Z = printer.toolhead.position.z %}
+  SET_KINEMATIC_POSITION Z={Z - printer.probe.last_probe_position.z}
+"""
+CUSTOM_TAP = """[gcode_macro SET_Z_FROM_PROBE]
+gcode:
+  PROBE METHOD=tap
+  _RELOAD_Z_OFFSET_FROM_PROBE
+  G0 Z5
+"""
 
 
 class Installer(unittest.TestCase):
@@ -161,6 +175,113 @@ class Installer(unittest.TestCase):
         self.assertIn("# [bed_mesh]", read(mixed))
         self.assertIn("# [homing_override]", read(folder / "home.cfg"))
         self.assertFalse(self.plan()[0].changes)
+
+    def test_move_variables_data_untouched_and_repeat(self):
+        self.legacy_layout()
+        store = self.root / "saved_variables.cfg"
+        store.write_bytes(b"[Variables]\noffset = 0.125\n")
+        with patch.dict(os.environ, HOME=str(self.root.parents[1])):
+            self.legacy.write_text(read(self.legacy) + VARIABLES.rstrip())
+            plan, check = self.plan()
+            self.assertNotIn(store, plan.changes)
+            self.assertIn(VARIABLES.rstrip(), read(self.legacy))
+            plan.apply(check)
+            self.assertEqual(Tree(self.main).one("save_variables").path, self.main)
+            self.assertIn(VARIABLES, read(self.main))
+            self.assertIn("# [save_variables]", read(self.legacy))
+            self.assertIn("# [include eddy.cfg]", read(self.main))
+            self.assertTrue(read(self.main).endswith(SAVED))
+            self.assertEqual(store.read_bytes(), b"[Variables]\noffset = 0.125\n")
+            self.assertFalse(self.plan()[0].changes)
+
+    def test_variables_in_printer_or_shared_include_take_precedence(self):
+        self.legacy_layout()
+        shared = self.root / "shared.cfg"
+        shared.write_text(VARIABLES)
+        self.main.write_text("[include shared.cfg]\n" + read(self.main))
+        self.legacy.write_text(read(self.legacy) + VARIABLES)
+        self.install()
+        self.assertEqual(Tree(self.main).one("save_variables").path, shared)
+        self.assertEqual(read(shared), VARIABLES)
+        self.main.write_text(VARIABLES + read(self.main))
+        self.install()
+        self.assertEqual(Tree(self.main).one("save_variables").path, self.main)
+        self.assertIn("# [save_variables]", read(shared))
+        self.assertFalse(self.plan()[0].changes)
+
+    def test_conflicting_variable_paths_require_choice(self):
+        self.legacy_layout()
+        original = VARIABLES.replace("saved_variables", "other") + read(self.main)
+        self.main.write_text(original)
+        self.legacy.write_text(read(self.legacy) + VARIABLES)
+        with self.assertRaisesRegex(Problem, "Choose a .*save_variables"):
+            self.plan()
+        with patch("builtins.input", side_effect=["", "cancel"]), self.assertRaises(KeyboardInterrupt):
+            self.plan(guided=True)
+        self.assertEqual(read(self.main), original)
+        self.assertFalse(self.dest.exists())
+        with patch("builtins.input", side_effect=["2", "n", "n"]):
+            self.install(guided=True)
+        self.assertIn(VARIABLES, read(self.main))
+        self.assertIn("# filename = ~/printer_data/config/other.cfg", read(self.main))
+        self.assertFalse(self.plan()[0].changes)
+
+    def test_variables_in_installed_eddy_require_repair(self):
+        self.main.write_text(BASE + "[include eddy/eddy.cfg]\n" + SAVED)
+        self.dest.parent.mkdir()
+        self.dest.write_text(PROBE + MESH + VARIABLES)
+        with self.assertRaisesRegex(Problem, "Install / Repair"):
+            self.plan(update=True)
+        self.install()
+        self.assertIn(VARIABLES, read(self.main))
+        self.assertIn("# [save_variables]", read(self.dest))
+        self.assertFalse(self.plan(update=True)[0].changes)
+
+    def test_variables_cannot_be_overwritten_by_installer(self):
+        self.legacy_layout()
+        self.legacy.write_text(read(self.legacy) + f"[save_variables]\nfilename: {self.dest}\n")
+        with self.assertRaisesRegex(Problem, "overlaps"):
+            self.plan()
+        self.assertFalse(self.dest.exists())
+
+    def test_compare_then_use_wizard_before_center_prompt(self):
+        self.legacy_layout()
+        self.legacy.write_text(read(self.legacy).replace("zero_reference_position: 188.5,185\n", "")
+                               + RELOAD + CUSTOM_TAP + VARIABLES)
+        with self.assertRaisesRegex(Problem, "SET_Z_FROM_PROBE"):
+            self.plan()
+        with patch("builtins.input", side_effect=["3", "1", "117.5", "117.5", "n", "n"]) as prompts:
+            self.install(guided=True)
+        self.assertIn("Compare", prompts.call_args_list[0][0][0])
+        self.assertIn("Bed center, nozzle X", prompts.call_args_list[2][0][0])
+        self.assertIn("-  PROBE METHOD=tap", self.output.getvalue())
+        tree = Tree(self.main)
+        self.assertEqual(tree.one("bed_mesh").value("zero_reference_position"), "117.5, 117.5")
+        self.assertNotIn(self.legacy, tree.files)
+        self.assertIn("params.METHOD", tree.one("gcode_macro SET_Z_FROM_PROBE").text)
+        self.assertIn("# [gcode_macro _RELOAD_Z_OFFSET_FROM_PROBE]", read(self.legacy))
+        self.assertFalse(self.plan()[0].changes)
+
+    def test_keep_existing_macro_on_install_and_update(self):
+        self.legacy_layout()
+        self.legacy.write_text(read(self.legacy) + RELOAD + CUSTOM_TAP + VARIABLES)
+        bundled = ROOT / "printer_data/config/eddy_macros.cfg"
+        before = bundled.read_bytes()
+        with patch("builtins.input", side_effect=["", "n", "n"]):
+            self.install(guided=True)
+        tree = Tree(self.main)
+        self.assertEqual(tree.one("gcode_macro SET_Z_FROM_PROBE").path, self.legacy)
+        self.assertIn(CUSTOM_TAP, read(self.legacy))
+        macros = self.dest.parent / "eddy_macros.cfg"
+        self.assertEqual(tree.one("gcode_macro _RELOAD_Z_OFFSET_FROM_PROBE").path, macros)
+        self.assertEqual(tree.one("save_variables").path, self.main)
+        self.assertFalse(macros.is_symlink())
+        self.assertFalse(self.plan()[0].changes)
+        self.assertFalse(self.plan(update=True)[0].changes)
+        self.assertEqual(bundled.read_bytes(), before)
+        macros.write_text(read(macros) + "# manual edit\n")
+        with self.assertRaisesRegex(Problem, "Custom Wizard file"):
+            self.plan(update=True)
 
     def test_four_z_corexy_uses_existing_gantry_and_custom_settings(self):
         self.main.write_text(BASE.replace("-31", "0").replace("391", "323").replace("386", "364")
@@ -336,22 +457,47 @@ class Installer(unittest.TestCase):
                 self.assertFalse(self.dest.exists())
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Bash and POSIX links")
-    def test_shell_preview_install_and_uninstall(self):
-        self.legacy_layout()
+    def run_installer(self, *args):
         env = dict(os.environ, HOME=str(self.root.parents[1]), XDG_CONFIG_HOME=str(self.state.parent),
                    CONFIG_DIR=str(self.root), KLIPPER_DIR=str(self.extras.parents[1]),
                    KLIPPER_EXTRAS_DIR=str(self.extras))
         env.pop("SUDO_USER", None)
-        def run(*args):
-            result = subprocess.run(["bash", str(ROOT / "install.sh"), *args], env=env,
-                                    input="", text=True, capture_output=True, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            return result.stdout
-        self.assertIn("Preview only", run("--preview"))
+        # Wizard-only uninstall requests a service restart. Stub it in the fixture.
+        for name in ("systemctl", "sudo"):
+            stub = self.extras / name
+            stub.write_text("#!/bin/sh\nexit 0\n")
+            stub.chmod(0o755)
+        env["PATH"] = str(self.extras) + os.pathsep + env["PATH"]
+        result = subprocess.run(["bash", str(ROOT / "install.sh"), *args], env=env,
+                                input="", text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_shell_wizard_uninstall_keeps_variables_and_user_macro(self):
+        self.legacy_layout()
+        self.legacy.write_text(read(self.legacy) + VARIABLES +
+                               "[gcode_macro SET_Z_FROM_PROBE]\ngcode:\n    PROBE METHOD=tap\n")
+        with patch("builtins.input", side_effect=["2", "n", "n"]):
+            self.install(guided=True)
+        macros = self.dest.parent / "eddy_macros.cfg"
+        self.assertTrue(macros.is_file())
+        self.run_installer("--uninstall-wizard", "--yes")
+        self.assertFalse(macros.exists())
+        self.assertFalse((self.state / "eddy_macros.installed.sha256").exists())
+        tree = Tree(self.main)
+        self.assertEqual(tree.one("save_variables").path, self.main)
+        self.assertEqual(tree.one("gcode_macro SET_Z_FROM_PROBE").path, self.legacy)
+        self.assertTrue(read(self.main).endswith(SAVED))
+
+    def test_shell_preview_install_and_uninstall(self):
+        self.legacy_layout()
+        self.legacy.write_text(read(self.legacy) + VARIABLES)
+        self.assertIn("Preview only", self.run_installer("--preview"))
         self.assertFalse(self.dest.exists())
-        self.assertIn("Verified active", run("--yes"))
-        self.assertIn("No changes required", run("--yes"))
-        self.assertIn("Full Eddy Uninstall complete", run("--uninstall-all", "--yes"))
+        self.assertIn("Verified active", self.run_installer("--yes"))
+        self.assertIn("No changes required", self.run_installer("--yes"))
+        self.assertIn("Full Eddy Uninstall complete", self.run_installer("--uninstall-all", "--yes"))
+        self.assertIn(VARIABLES, read(self.main))
         self.assertTrue(read(self.main).endswith(SAVED))
         self.assertIn(HOME, read(self.main))
 

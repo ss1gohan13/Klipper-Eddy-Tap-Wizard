@@ -300,8 +300,11 @@ def collect(tree, template, chosen, inactive, guided, machine):
     ref = mesh.value("zero_reference_position") if mesh else ""
     if not ref and not guided:
         raise Problem("Missing zero_reference_position. Run interactive Install / Repair.")
+    if not ref:
+        print("Enter the nozzle coordinates at the physical center of the bed.")
+        print("Use these coordinates directly for zero_reference_position. Do not add probe offsets.")
     while True:
-        location = ref or xy("Bed reference reachable by both nozzle and probe", limits)
+        location = ref or xy("Bed center, nozzle", limits)
         point = pair(location)
         if not limits or all(lo <= p <= hi and a <= p <= b
                              for p, (lo, hi), (a, b) in zip(point, limits, ranges)):

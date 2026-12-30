@@ -47,7 +47,6 @@ DST_GCODE_SHELL_COMMAND="${KLIPPER_EXTRAS_DIR}/gcode_shell_command.py"
 
 STATE_DIR="${XDG_CONFIG_HOME:-${HOME_DIR}/.config}/${PROJECT_SLUG}"
 GCODE_SHELL_HASH_FILE="${STATE_DIR}/gcode_shell_command.installed.sha256"
-CLEAR_CFG_HASH_FILE="${STATE_DIR}/eddy_clear_calibration.installed.sha256"
 
 
 TIMESTAMP="$(date '+%Y%m%d_%H%M%S')"
@@ -779,36 +778,34 @@ remove_expected_symlink() {
     ok "Removed Wizard symlink: ${path}"
 }
 
-remove_managed_clear_cfg() {
-    local recorded_hash=""
-    local current_hash=""
+remove_managed_cfg() {
+    local path="$1"
+    local source="${2:-}"
+    local name record recorded_hash current_hash
+    name="$(basename -- "${path}" .cfg)"
+    record="${STATE_DIR}/${name}.installed.sha256"
 
-    [[ -e "${DST_CLEAR}" || -L "${DST_CLEAR}" ]] || return 0
-
-    if [[ -L "${DST_CLEAR}" ]]; then
-        warn "Symlinked eddy_clear_calibration.cfg is not being removed automatically:"
-        warn "  ${DST_CLEAR}"
+    if [[ -L "${path}" ]]; then
+        if [[ -n "${source}" ]]; then
+            remove_expected_symlink "${path}" "${source}"
+        else
+            warn "Symlink preserved: ${path}"
+        fi
         return 0
     fi
-
-    if [[ ! -f "${CLEAR_CFG_HASH_FILE}" ]]; then
-        warn "Cannot prove ownership of ${DST_CLEAR}; preserving it."
+    [[ -f "${path}" ]] || return 0
+    if [[ ! -f "${record}" ]]; then
+        warn "Cannot prove ownership of ${path}. Preserving it."
         return 0
     fi
-
-    recorded_hash="$(tr -d '[:space:]' < "${CLEAR_CFG_HASH_FILE}")"
-    current_hash="$(sha256sum "${DST_CLEAR}" | awk '{print $1}')"
-
+    recorded_hash="$(tr -d '[:space:]' < "${record}")"
+    current_hash="$(sha256sum "${path}" | awk '{print $1}')"
     if [[ -n "${recorded_hash}" && "${recorded_hash}" == "${current_hash}" ]]; then
-        backup_path \
-            "${DST_CLEAR}" \
-            "eddy_clear_calibration.cfg.before_uninstall"
-
-        rm -f -- "${DST_CLEAR}"
-        ok "Removed Wizard-managed eddy_clear_calibration.cfg."
+        backup_path "${path}" "${name}.cfg.before_uninstall"
+        rm -f -- "${path}" "${record}"
+        ok "Removed Wizard-managed ${name}.cfg."
     else
-        warn "eddy_clear_calibration.cfg differs from the Wizard-managed version."
-        warn "Preserving user-modified file: ${DST_CLEAR}"
+        warn "Preserving user-modified file: ${path}"
     fi
 }
 
@@ -838,15 +835,14 @@ remove_managed_clear_cfg() {
 				"${DST_EDDY}"
 		fi
 
-		remove_expected_symlink "${DST_MACROS}" "${SRC_MACROS}"
-		remove_expected_symlink "${DST_WIZARD}" "${SRC_WIZARD}"
+		remove_managed_cfg "${DST_MACROS}" "${SRC_MACROS}"
+		remove_managed_cfg "${DST_WIZARD}" "${SRC_WIZARD}"
 
-		remove_managed_clear_cfg
+		remove_managed_cfg "${DST_CLEAR}"
 
 
 		rm -f -- \
 			"${GCODE_SHELL_HASH_FILE}" \
-			"${CLEAR_CFG_HASH_FILE}" \
 			2>/dev/null || true
 
 		rebuild_active_tree

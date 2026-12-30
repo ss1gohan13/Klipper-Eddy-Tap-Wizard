@@ -190,21 +190,24 @@ def support_names(name):
     return {s.key for s in sections(path, read(path))}
 
 
-def marked(text):
+def marked(text, destination="eddy/eddy.cfg"):
     # Prefix every line, including previously commented options. Restoring
     # exactly one prefix will never activate a previously disabled setting.
     body = "".join("# " + line if line.strip() else "#\n"
                    for line in text.splitlines(True))
-    return (f"# >>> {MARKER} to eddy/eddy.cfg >>>\n" + body.rstrip("\r\n") +
+    return (f"# >>> {MARKER} to {destination} >>>\n" + body.rstrip("\r\n") +
             f"\n# <<< {MARKER} <<<\n")
 
 
-def comment_sources(tree, migrated):
+def comment_sources(tree, migrated, disabled=()):
     edits = defaultdict(dict)
     reasons = []
     for sec in migrated:
         edits[sec.path][sec.start] = (sec.end, marked(sec.text))
         reasons.append(f"Centralize {sec.where}")
+    for sec, destination in disabled:
+        edits[sec.path][sec.start] = (sec.end, marked(sec.text, destination))
+        reasons.append(f"Comment out {sec.where} (using {destination})")
     for sec, target, wild in tree.edges:
         if not wild and target.name in WIZARD and sec.path != tree.dest:
             edits[sec.path][sec.start] = (sec.end, marked(sec.text))
@@ -370,7 +373,7 @@ def choose_sections(tree, probe):
     return chosen
 
 
-def verify(tree, expected):
+def verify(tree, expected, filename):
     probe = tree.probe()
     if not probe or probe.path != tree.dest:
         raise Problem("Expected exactly one native probe in eddy/eddy.cfg.")
@@ -379,8 +382,11 @@ def verify(tree, expected):
         if not sec or sec.path != tree.dest:
             raise Problem(f"Missing migrated [{name}] in eddy/eddy.cfg.")
         settings(sec.text, sec.where)
-    if not tree.one("save_variables") or not tree.one("bed_mesh").value("zero_reference_position"):
-        raise Problem("Missing save_variables or zero_reference_position.")
+    save = tree.one("save_variables")
+    if not save or save.value("filename") != filename:
+        raise Problem("Could not verify the selected [save_variables] filename.")
+    if not tree.one("bed_mesh").value("zero_reference_position"):
+        raise Problem("Missing zero_reference_position.")
     for file in WIZARD:
         if tree.dest.parent / file not in tree.files:
             raise Problem(f"Missing Wizard support file {file}.")
