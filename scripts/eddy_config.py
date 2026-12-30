@@ -97,7 +97,11 @@ def sections(path, data):
         stop = headers[i+1][0] if i+1 < len(headers) else end
         if name.lower().startswith("include "):
             stop = start + 1
-        while stop > start + 1 and not lines[stop-1].strip():
+        # A trailing block of comments often introduces the next section or
+        # contains disabled examples. Leave it in the source file. Inline
+        # comments and notes between active options travel with the section.
+        while stop > start + 1 and (not lines[stop-1].strip() or
+                                    lines[stop-1].lstrip().startswith(("#", ";"))):
             stop -= 1
         result.append(Section(path, start, stop, name, lines))
     return result
@@ -116,6 +120,7 @@ class Tree:
         self.overlay = overlay or {}
         self.files = {}
         self.by_name = defaultdict(list)
+        self.legacy_support = defaultdict(list)
         self.edges = []
         self.legacy = legacy
         self.visit(printer, set())
@@ -139,7 +144,8 @@ class Tree:
                 # Replaced by the template's relative includes. Never edit the
                 # contents of a linked repository file.
                 if target.exists() and target.parent != self.dest.parent:
-                    check_support(target)
+                    for item in check_support(target):
+                        self.legacy_support[item.key].append(item)
                 self.edges.append((sec, target, False))
                 continue
             if wild:
@@ -180,6 +186,7 @@ def check_support(path):
     found = sections(path, read(path))
     if not found or any(s.key not in allowed for s in found):
         raise Problem(f"Review custom content in {path} before replacing its include.")
+    return found
 
 
 def support_names(name):
@@ -391,7 +398,8 @@ def verify(tree, expected, filename):
         if tree.dest.parent / file not in tree.files:
             raise Problem(f"Missing Wizard support file {file}.")
         for name in support_names(file):
-            if not tree.one(name):
+            sec = tree.one(name)
+            if not sec or sec.path != tree.dest.parent / file:
                 raise Problem(f"Missing Wizard section [{name}] in {file}.")
     for line in tree.files[tree.dest].splitlines():
         if re.search(r"\{\{[A-Z0-9_]+\}\}", line.split("#")[0]):

@@ -68,6 +68,7 @@ MACHINE_TYPE="unspecified"
 MACHINE_LABEL="Not selected"
 
 PREVIEW=0
+SHOW_DIFF=0
 
 # Populated by discovery.
 declare -a ACTIVE_CFG_FILES=()
@@ -180,7 +181,7 @@ Usage:
   ./install.sh
   ./install.sh --update
   ./install.sh --detect-only
-  ./install.sh --preview
+  ./install.sh --preview [--diff]
   ./install.sh --uninstall
   ./install.sh --uninstall-wizard
   ./install.sh --uninstall-all
@@ -195,10 +196,11 @@ Canonical installed layout:
 
 Options:
   --update                  Fast-forward the currently checked-out Wizard branch, then rerun.
-  --preview                 Review the plan and config diff without writing or restarting.
+  --preview                 Summarize changes without writing or restarting.
+  --diff                    Include the full configuration diff with --preview.
   --detect-only             Scan active and inactive config files without modifying them.
   --uninstall               Remove Wizard integration while preserving user Eddy config.
-  -y, --yes                 Automatically accept normal yes/no prompts.
+  -y, --yes                 Accept routine changes. Customized macros require manual approval.
   -h, --help                Show this help.
 
 Fresh configuration generation remains interactive because hardware connection,
@@ -243,6 +245,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --update) DO_UPDATE=1; shift ;;
         --preview) PREVIEW=1; shift ;;
+        --diff) SHOW_DIFF=1; shift ;;
         --detect-only) DETECT_ONLY=1; shift ;;
 
         --uninstall|--uninstall-wizard)
@@ -260,6 +263,8 @@ while [[ $# -gt 0 ]]; do
         *) die "Unknown option: $1" ;;
     esac
 done
+
+(( ! SHOW_DIFF || PREVIEW )) || die "--diff requires --preview."
 
 selected_actions=$(( \
         DO_UPDATE
@@ -1358,6 +1363,7 @@ handle_non_native_family
 
 setup_args=("$CONFIG_DIR" "$STATE_DIR" "$KLIPPER_EXTRAS_DIR" --machine "$MACHINE_TYPE")
 if (( PREVIEW )); then setup_args+=(--preview); fi
+if (( SHOW_DIFF )); then setup_args+=(--diff); fi
 if (( AFTER_PULL )); then setup_args+=(--update); fi
 if (( AUTO_YES )); then setup_args+=(--yes); fi
 python3 -B "$SCRIPT_DIR/scripts/install_eddy.py" "${setup_args[@]}" -- "${INACTIVE_EDDY_FILES[@]}"

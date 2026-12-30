@@ -581,9 +581,9 @@ The current `test` installer menu provides:
 ./install.sh --preview
 ```
 
-This uses the same questions and checks as Install / Repair and shows a local configuration diff. It creates no backups, writes no files and never restarts Klipper. Use `--detect-only` for discovery alone.
+Preview uses the same questions and checks as Install / Repair. It summarizes changes, including any customized macros the Wizard would replace. For a line-by-line configuration diff, run `bash install.sh --preview --diff`. Both preview modes leave the printer files untouched and never restart Klipper. Use `--detect-only` for discovery alone.
 
-For an interactive installation, select **Install / Repair**. Choose your machine layout, review the detected hardware and enter missing values. Type `cancel` at a setup question to stop. At the final plan, Enter declines the installation. Explicit `--yes` skips confirmation for fully specified configurations. It cannot guess missing hardware or coordinates.
+For an interactive installation, select **Install / Repair**. Choose your machine layout, review the detected hardware and enter missing values. Type `cancel` at a setup question to stop. At the final plan, Enter declines the installation. Explicit `--yes` skips confirmation for fully specified configurations unless a customized macro requires review. It cannot guess missing hardware or coordinates.
 
 After approval, the installer backs up changed files, installs the support files, centralizes applicable sections, and checks the active includes and sections again. If a write or final verification fails, it attempts to restore the previous files automatically. Review the result and **restart Klipper manually** before using `EDDY_SETUP`.
 
@@ -1175,7 +1175,7 @@ or select:
 
 from the installer menu.
 
-The updater performs a fast-forward Git update of the currently checked-out branch and then reruns the installer.
+The updater performs a fast-forward Git update of the currently checked-out branch and then reruns the installer. A standalone `git pull` updates only the checkout. Use `bash install.sh --update` to refresh the installed copies. For a ZIP installation, replace the checkout with the new release and run Install / Repair.
 
 User-owned `eddy.cfg` content is preserved during normal updates.
 
@@ -1635,7 +1635,9 @@ The installer reads the active includes starting at `printer.cfg`. It treats com
 - Dedicated Eddy hardware, matching temperature compensation and active mesh, homing and leveling sections are centralized together. Primary and shared toolboard MCUs, unrelated sections, steppers and the saved calibration block stay in place. Unrecognized MCU names stay in their original files.
 - Migrated lines remain between `Migrated by Eddy Tap Wizard` comments. An exact include is commented only if its target has no active content left or it is a replaced Wizard support include. Mixed files and wildcard includes remain active.
 - Install / Repair moves `[save_variables]` from the Eddy probe file to `printer.cfg` and preserves its filename. A section already in `printer.cfg` or a shared include stays there. If missing, the installer adds it to `printer.cfg`. Identical paths are consolidated. Different paths require an interactive choice. Unattended setup stops for review. The installer leaves the data files untouched.
-- Before geometry questions, the installer compares existing macros with the bundled Wizard macros. It comments out identical originals. For a different version, compare the two, keep your existing macro (default), or use the Wizard version. Keeping a custom macro leaves its include active and omits that macro from the installed Wizard copy. Updates remember this choice. Unattended setup stops if a new choice is needed.
+- The bundled Wizard files supply the active definitions for their macros. The final plan flags any differing definitions. On approval, the installer backs up and comments out matching originals or disables an obsolete Wizard include. Unrelated macros remain in place. An earlier installation that kept a custom definition needs Install / Repair. Unattended setup stops before replacing customized macros.
+- The bundled `SET_Z_FROM_PROBE` defaults to `METHOD=automatic`. Check any calls that relied on an old tap-only macro. Use `SET_Z_FROM_PROBE METHOD=tap` where you specifically require tap.
+- Headings and commented examples after a section stay in the original file. Inline comments and notes between migrated settings move with those settings.
 
 **Recovery.** Before applying the plan the installer creates a timestamped folder under `eddy_wizard_backups/`. The migration's `manifest.json` maps every changed path to its original backup or indicates a newly created file with `null`. For manual recovery, review any later edits, restore the listed originals together, and remove only newly created files that you have verified still belong to that installation. Full uninstall is a separate operation. It restores portable settings to `printer.cfg` and does not reactivate the commented Eddy hardware.
 
@@ -1666,9 +1668,9 @@ eddy/eddy_setup_wizard.cfg
 eddy/eddy_clear_calibration.cfg
 ```
 
-Normal updates should preserve user-owned Eddy configuration.
+The installer deploys all three support files as read-only copies (Linux mode `0444`). The worker macros live in `eddy_macros.cfg`. The setup and reset files contain their own prompts and helpers. Keep printer settings in the editable `eddy.cfg` and unrelated custom macros in your own file.
 
-Installer-managed files may be updated when the project changes.
+Read-only mode guards against accidental edits. The owner or a program with write access to the directory can still change permissions or replace files. The installer checks each managed file against its last installed checksum before updating and stops for review if the contents have been customized. Normal updates preserve user configuration.
 
 </details>
 

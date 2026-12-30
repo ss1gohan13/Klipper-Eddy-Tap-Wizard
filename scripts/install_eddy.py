@@ -67,32 +67,18 @@ def plan_variables(tree, probe, guided, disabled, messages):
         messages.append(f"Keep {selected.where} using {filename}")
         return "", filename
     messages.append(f"Move [save_variables] to printer.cfg using {filename}")
-    # Keep the original delimiter and inline notes, excluding any trailing
-    # commented examples or headers belonging to a following section.
-    lines = selected.text.splitlines(True)
-    while lines[-1].lstrip().startswith(("#", ";")) or not lines[-1].strip():
-        lines.pop()
-    return "".join(lines).rstrip("\r\n") + "\n\n", filename
+    return selected.text.rstrip("\r\n") + "\n\n", filename
 
 
-def choose_macro(existing, wizard, guided):
-    def active(sec):
-        return [line.rstrip() for line in sec.text.splitlines()[1:]
-                if line.strip() and not line.lstrip().startswith(("#", ";"))]
+def macro_body(section):
+    return [line.rstrip() for line in section.text.splitlines()[1:]
+            if line.strip() and not line.lstrip().startswith(("#", ";"))]
 
-    before, after = active(existing), active(wizard)
-    if before == after:
-        print(f"Identical macro at {existing.where}. Use one Wizard copy.")
-        return "wizard"
-    print(f"Macro differs from the Wizard version: {existing.where}")
-    if not guided:
-        raise Problem(f"Choose a version of [{wizard.name}] in interactive Install / Repair.")
-    while True:
-        choice = ask("1) Use Wizard version  2) Keep existing version  3) Compare", "2",
-                     lambda v: v in ("1", "2", "3"))
-        if choice != "3":
-            return "wizard" if choice == "1" else "existing"
-        print("\n".join(difflib.unified_diff(before, after, "Existing", "Wizard", lineterm="")))
+
+def file_mode(path):
+    if path.is_symlink() or not path.is_file():
+        return None
+    return stat.S_IMODE(path.stat().st_mode)
 
 
 def snapshot(path):
@@ -103,7 +89,7 @@ def snapshot(path):
     return None
 
 
-def replace(path, value):
+def replace(path, value, mode=None):
     """Replace one file atomically, keeping the original mode on config edits."""
     if value is None:
         path.unlink()
@@ -115,7 +101,10 @@ def replace(path, value):
             tmp.symlink_to(value)
         else:
             tmp.write_bytes(value)
-            mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() and not path.is_symlink() else 0o644
+            if mode is None:
+                mode = file_mode(path)
+            if mode is None:
+                mode = 0o644
             tmp.chmod(mode)
         os.replace(tmp, path)
 
@@ -126,13 +115,19 @@ class Plan:
         self.original = {}
         self.changes = {}
         self.messages = []
+        self.original_modes = {}
+        self.modes = {}
+        self.differing_macros = False
 
-    def put(self, path, value):
+    def put(self, path, value, mode=None):
         old = self.original.setdefault(path, snapshot(path))
-        if value != old:
+        self.original_modes[path] = file_mode(path)
+        if mode is not None:
+            self.modes[path] = mode
+        if value != old or (mode is not None and self.original_modes[path] != mode):
             self.changes[path] = value
 
-    def support(self, state, extras, tree, guided, disabled):
+    def support(self, state, extras, tree, disabled):
         folder = self.root / "eddy"
         reset = read(TEMPLATES / (WIZARD[2] + ".template"))
         script = shlex.quote(str(ROOT / "scripts" / "clear_eddy_calibration.py"))
@@ -150,11 +145,11 @@ class Plan:
             current = snapshot(path)
             previous = read(record).strip() if record.is_file() else ""
             managed = isinstance(current, bytes) and hashlib.sha256(current).hexdigest() == previous
-            linked = path.name in WIZARD[:2]
-            source = CONFIG / path.name
-            if (current is not None and current != data and not managed
-                    and not (linked and path.resolve() == source.resolve())):
-                if linked:
+            support = path.name in WIZARD
+            legacy_link = (path.name in WIZARD[:2] and isinstance(current, Path)
+                           and path.resolve() == (CONFIG / path.name).resolve())
+            if current is not None and current != data and not managed and not legacy_link:
+                if support:
                     raise Problem(f"Custom Wizard file at {path}. Review and move it before installation.")
                 if not path.is_file():
                     raise Problem(f"Broken support link: {path}")
@@ -162,50 +157,41 @@ class Plan:
                 if record.is_file():
                     self.put(record, None)
                 continue
-            if path.name in WIZARD:
-                filtered = self.resolve_macros(tree, path, data, current if managed else b"",
-                                               guided, disabled)
-                if linked and filtered == data:
-                    self.put(path, source)
-                    if record.is_file():
-                        self.put(record, None)
-                    continue
-                data = filtered
-            self.put(path, data)
+            if support:
+                self.resolve_macros(tree, path, data, disabled)
+            self.put(path, data, mode=0o444 if support else None)
             self.put(record, (hashlib.sha256(data).hexdigest() + "\n").encode())
 
-    def resolve_macros(self, tree, path, data, previous, guided, disabled):
-        """Omit selected macros only in the installed copy, never in the repo."""
-        text = data.decode()
-        lines = text.splitlines(True)
-        previous_lines = set(previous.decode().splitlines())
-        omissions = []
-        for sec in sections(path, text):
-            if not sec.key.startswith("gcode_macro "):
+    def resolve_macros(self, tree, path, data, disabled):
+        """Only disable exact names provided by this release of the Wizard."""
+        for sec in sections(path, data.decode()):
+            if not sec.key.startswith(("gcode_macro ", "delayed_gcode ")):
                 continue
-            existing = tree.one(sec.key)
-            if not existing:
-                continue
-            marker = f"# Eddy Wizard: keep external [{sec.key}]"
-            if marker not in previous_lines and choose_macro(existing, sec, guided) == "wizard":
-                disabled.append((existing, str(path)))
-            else:
-                self.messages.append(f"Keep existing macro at {existing.where}")
-                omissions.append((sec, marker))
-        for sec, marker in reversed(omissions):
-            lines[sec.start:sec.end] = [marker + "\n"]
-        return "".join(lines).encode()
+            # A legacy support include is disabled as a unit. Compare its
+            # macros as well, without writing through links to the checkout.
+            active = tree.by_name.get(sec.key, [])
+            for existing in active + tree.legacy_support.get(sec.key, []):
+                if macro_body(existing) != macro_body(sec):
+                    self.differing_macros = True
+                    self.messages.append(f"Replace differing {existing.where} with the Wizard version")
+                    if sec.key == "gcode_macro set_z_from_probe":
+                        self.messages.append("SET_Z_FROM_PROBE defaults to automatic. Use METHOD=tap to request tap.")
+            disabled.extend((existing, str(path)) for existing in active)
 
     def show(self, diff=False):
         print("\nInstallation plan")
         for message in self.messages:
-            print("  " + message)
+            print("  " + message.replace(str(self.root) + os.sep, ""))
         for path, value in self.changes.items():
             old = self.original[path]
             action = "Clear ownership record " if value is None else "Create " if old is None else "Update "
-            print("  " + action + str(path))
+            if not diff and path.name.endswith(".installed.sha256"):
+                continue
+            display = path.relative_to(self.root) if self.root in path.parents else path
+            label = " (read-only)" if path in self.modes else ""
+            print("  " + action + str(display) + label)
             if diff and path.suffix == ".cfg" and isinstance(value, bytes):
-                before = old.decode().splitlines() if isinstance(old, bytes) else []
+                before = read(path).splitlines() if path.is_file() else []
                 print("\n".join(difflib.unified_diff(before, value.decode().splitlines(),
                                                      str(path), str(path), lineterm="")))
         if not self.changes:
@@ -222,7 +208,7 @@ class Plan:
         manifest = {"actions": self.messages, "files": []}
         for i, path in enumerate(self.changes):
             old = self.original[path]
-            if snapshot(path) != old:
+            if snapshot(path) != old or file_mode(path) != self.original_modes[path]:
                 raise Problem(f"{path} changed during review. Re-run discovery.")
             entry = {"path": str(path), "backup": None}
             if old is not None:
@@ -237,16 +223,19 @@ class Plan:
         applied = []
         try:
             for path, value in self.changes.items():
-                if snapshot(path) != self.original[path]:
+                if snapshot(path) != self.original[path] or file_mode(path) != self.original_modes[path]:
                     raise Problem(f"{path} changed during review. Re-run discovery.")
-                replace(path, value)
+                replace(path, value, self.modes.get(path))
                 applied.append(path)
             check()
+            for path, mode in self.modes.items():
+                if file_mode(path) != mode or snapshot(path) != self.changes.get(path, self.original[path]):
+                    raise Problem(f"Could not verify read-only Wizard file {path}.")
         except BaseException:
             failed = []
             for path in reversed(applied):
                 try:
-                    replace(path, self.original[path])
+                    replace(path, self.original[path], self.original_modes[path])
                 except OSError:
                     failed.append(str(path))
             if failed:
@@ -280,7 +269,7 @@ def build_plan(root, state, extras, inactive=(), guided=False, update=False, mac
     plan = Plan(root)
     disabled = []
     variables, filename = plan_variables(tree, probe, guided, disabled, plan.messages)
-    plan.support(state, extras, tree, guided, disabled)
+    plan.support(state, extras, tree, disabled)
     template = (TEMPLATES / "eddy.cfg.template").read_text(encoding="utf-8")
     for slot in ("safe_z_home", "homing_override", "z_tilt", "quad_gantry_level",
                  "bed_screws", "screws_tilt_adjust"):
@@ -292,7 +281,8 @@ def build_plan(root, state, extras, inactive=(), guided=False, update=False, mac
             plan.messages.append("Keep existing MCU in place: " + probe.value("i2c_mcu", "mcu"))
     additions, fresh = collect(tree, template, chosen, inactive, guided, machine)
     for slot, fields in additions.items():
-        plan.messages.append(f"Add {fields} to [{chosen[slot].name}]")
+        for key, value in fields.items():
+            plan.messages.append(f"Add {key} = {value} to [{chosen[slot].name}]")
     for slot in fresh:
         plan.messages.append(f"Create [{slot}]")
     edits, reasons = comment_sources(tree, outside.values(), disabled)
@@ -337,8 +327,7 @@ def build_plan(root, state, extras, inactive=(), guided=False, update=False, mac
     if any(p.resolve() in stores for p in plan.changes):
         raise Problem("A [save_variables] filename overlaps an installation target. Review before setup.")
     expected = [s.name for s in chosen.values()] + list(fresh)
-    simulated = {p: (read(v) if isinstance(v, Path) else v.decode())
-                 for p, v in plan.changes.items() if p.suffix == ".cfg"}
+    simulated = {p: v.decode() for p, v in plan.changes.items() if p.suffix == ".cfg"}
     verify(Tree(printer, simulated), expected, filename)
     z = tree.one("stepper_z")
     if not z or number(z.value("position_min", "0")) > -1:
@@ -356,20 +345,27 @@ def main():
     parser.add_argument("extras", type=Path)
     parser.add_argument("--machine", default="unspecified")
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--diff", action="store_true")
     parser.add_argument("--update", action="store_true")
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("inactive", nargs="*", type=Path)
     args = parser.parse_intermixed_args()
+    if args.diff and not args.preview:
+        parser.error("--diff requires --preview")
     guided = sys.stdin.isatty() and not (args.update or args.yes)
     try:
         plan, check = build_plan(args.root.resolve(), args.state.resolve(), args.extras.resolve(),
                                  args.inactive, guided, args.update, args.machine)
-        plan.show(args.preview)
+        plan.show(args.diff)
         if args.preview:
+            if not args.diff and plan.changes:
+                print("For the full configuration diff, run bash install.sh --preview --diff")
             print("Preview only. No files changed.")
             return 0
         if not plan.changes:
             return 0
+        if args.yes and plan.differing_macros:
+            raise Problem("Replacing customized macros requires final approval. Run Install / Repair without --yes.")
         if not args.yes and (not sys.stdin.isatty() or not yes("Back up and apply this plan?")):
             print("Cancelled. No files changed.")
             return 0
