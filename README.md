@@ -1142,7 +1142,7 @@ Restart Klipper after installing the Python extra.
 
 #### C. Tap Thermal Calibration
 
-This branch uses the installed Klipper temperature probe module. Check that your Klipper supports the calibration method before using thermal compensation.
+This branch uses the installed Klipper temperature probe module. Automatic thermal samples require support for [MANUAL_METHOD=tap](https://www.klipper3d.org/Eddy_Probe.html#automating-thermal-drift-calibration-with-tap). Klipper [changed the thermal calibration parameter on September 15, 2026](https://www.klipper3d.org/Config_Changes.html). Normal probe commands still use `METHOD=tap`.
 
 ### Manual Install Does Not Perform Installer Safety Checks
 
@@ -1371,19 +1371,13 @@ The resulting Tap calibration is used for contact-based Z probing.
 
 Thermal compensation is optional and depends on the probe hardware and temperature sensing available in the installation.
 
-The standalone thermal calibration macro defaults to **80°C** when no target is supplied:
-
-```gcode
-EDDY_TEMP_CALIBRATE
-```
-
-To use a different target manually:
+The standalone macro requires an explicit `TARGET` in degrees Celsius. Use the maximum attainable Eddy coil temperature for your machine. The example below assumes the coil can reach 70°C.
 
 ```gcode
 EDDY_TEMP_CALIBRATE TARGET=70
 ```
 
-The guided `EDDY_SETUP` workflow also defaults to 80°C and allows the user to adjust the target before thermal calibration begins.
+The guided `EDDY_SETUP` workflow offers an adjustable coil target starting at 80°C for a new session. Start cold with a clean nozzle and the nozzle and probe coil both over the bed. The Wizard requests an automatic tap for each thermal sample. If a manual height prompt appears during this stage, abort and verify the installed Klipper and Wizard versions. Force Next Sample is only available during an active thermal calibration.
 
 > [!NOTE]
 > If a matching `[temperature_probe <name>]` is added **after** the main Eddy Z calibration was performed, rerun `EDDY_CURRENT_CALIBRATE` and `SAVE_CONFIG` before thermal calibration. Klipper must record `calibration_temp` for the matching temperature probe before `EDDY_TEMP_CALIBRATE` can proceed.
