@@ -16,7 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from eddy_config import Problem, Tree, WIZARD, read
-from install_eddy import build_plan, main
+from install_eddy import build_plan, main, offer_restart
 
 BASE = """[printer]
 kinematics: corexy
@@ -357,9 +357,54 @@ class Installer(unittest.TestCase):
             self.assertEqual(read(self.legacy), original)
             self.assertFalse(self.dest.exists())
             self.assertFalse((self.root / "eddy_wizard_backups").exists())
-            with patch("builtins.input", side_effect=["n", "n", "y"]):
+            with patch("builtins.input", side_effect=["n", "n", "y", ""]) as prompts:
                 self.assertEqual(main(), 0)
+                self.assertIn("FIRMWARE_RESTART", prompts.call_args_list[-1][0][0])
         self.assertIn("#   PROBE METHOD=tap", read(self.legacy))
+
+    def test_firmware_restart_after_approval(self):
+        info = {"state": "ready", "config_file": str(self.main)}
+        status = {"status": {"print_stats": {"state": "standby"},
+                             "idle_timeout": {"state": "Ready"},
+                             "pause_resume": {"is_paused": False}}}
+        with patch("install_eddy.http.client.HTTPConnection") as http, patch("builtins.input", return_value="y"):
+            connection = http.return_value
+            response = connection.getresponse.return_value
+            response.status = 200
+            response.read.side_effect = [json.dumps({"result": r}) for r in (info, status, "ok")]
+            offer_restart(self.main, True)
+            self.assertEqual(connection.request.call_count, 3)
+            connection.request.assert_called_with("POST", "/printer/firmware_restart")
+            self.assertIn("Moonraker accepted", self.output.getvalue())
+
+    def test_restart_requires_idle_matching_printer(self):
+        info = {"state": "ready", "config_file": str(self.main)}
+        idle = {"print_stats": {"state": "standby"}, "idle_timeout": {"state": "Idle"},
+                "pause_resume": {"is_paused": False}}
+        for responses in ([dict(info, config_file="/other/printer.cfg")], [dict(info, state="error")],
+                          [OSError("offline")], [info, {"status": {}}],
+                          [info, {"status": dict(idle, print_stats={"state": "printing"})}],
+                          [info, {"status": dict(idle, print_stats={"state": "paused"})}],
+                          [info, {"status": dict(idle, pause_resume={"is_paused": True})}],
+                          [info, {"status": dict(idle, idle_timeout={"state": "Printing"})}]):
+            with patch("install_eddy.moonraker", side_effect=responses) as api, \
+                    patch("builtins.input", return_value="y"):
+                offer_restart(self.main, True)
+                self.assertFalse(any("POST" in c[0] for c in api.call_args_list))
+        with patch("install_eddy.moonraker", side_effect=[info, {"status": idle}, TimeoutError()]) as api, \
+                patch("builtins.input", return_value="y"):
+            offer_restart(self.main, True)
+            self.assertEqual(api.call_count, 3)
+            self.assertIn("may already be in progress", self.output.getvalue())
+
+    def test_no_restart_on_unattended_or_declined_install(self):
+        with patch("install_eddy.moonraker") as api, patch("builtins.input", side_effect=["", EOFError()]) as ask:
+            offer_restart(self.main, False)
+            ask.assert_not_called()
+            offer_restart(self.main, True)
+            offer_restart(self.main, True)
+            api.assert_not_called()
+            self.assertIn("Configuration installed", self.output.getvalue())
 
     def test_previous_filtered_install_requires_repair(self):
         self.legacy_layout()

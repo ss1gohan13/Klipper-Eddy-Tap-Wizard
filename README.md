@@ -585,7 +585,11 @@ Preview uses the same questions and checks as Install / Repair. It summarizes ch
 
 For an interactive installation, select **Install / Repair**. Choose your machine layout, review the detected hardware and enter missing values. Type `cancel` at a setup question to stop. At the final plan, Enter declines the installation. Explicit `--yes` skips confirmation for fully specified configurations unless a customized macro requires review. It cannot guess missing hardware or coordinates.
 
-After approval, the installer backs up changed files, installs the support files, centralizes applicable sections, and checks the active includes and sections again. If a write or final verification fails, it attempts to restore the previous files automatically. Review the result and **restart Klipper manually** before using `EDDY_SETUP`.
+After approval, the installer backs up changed files, installs the support files, centralizes applicable sections, and checks the active includes and sections again. If a write or final verification fails, it attempts to restore the previous files automatically.
+
+When an interactive install or update changes configuration or Python files, the installer offers **FIRMWARE_RESTART** after verification. Confirm only when the printer is idle and safe to reset. The installer checks local Moonraker at `127.0.0.1:7125` for the matching printer configuration and idle status before requesting a restart. Wait for Klipper to show **Ready** before running `EDDY_SETUP`.
+
+Enter skips the restart. Preview, unchanged installations and unattended `--yes` runs never send it. If skipped or Moonraker is unavailable, run `FIRMWARE_RESTART` in the printer console when idle. If the request timed out, check printer status before retrying. Restart problems leave the verified configuration in place.
 
 > [!IMPORTANT]
 > Confirm `[respond]`, `[force_move]` with `enable_force_move: True`, Z travel and physical clearances before calibration. The installer leaves stepper settings and travel limits unchanged. Its offline checks cannot establish that a printer can physically reach every point.

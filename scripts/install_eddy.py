@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -338,6 +339,63 @@ def build_plan(root, state, extras, inactive=(), guided=False, update=False, mac
     return plan, lambda: verify(Tree(printer), expected, filename)
 
 
+def moonraker(endpoint, method="GET"):
+    """Use local Moonraker only. Never follow redirects or retry a restart."""
+    connection = http.client.HTTPConnection("127.0.0.1", 7125, timeout=5)
+    try:
+        connection.request(method, "/printer/" + endpoint)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise Problem(f"Moonraker returned HTTP {response.status}.")
+        body = json.loads(response.read())
+        if not isinstance(body, dict) or "result" not in body:
+            raise Problem("Unexpected response from Moonraker.")
+        return body["result"]
+    finally:
+        connection.close()
+
+
+def check_restart_target(printer):
+    info = moonraker("info")
+    if not isinstance(info, dict) or info.get("state") != "ready":
+        raise Problem("Klipper is not ready.")
+    config = info.get("config_file")
+    if not isinstance(config, str) or not os.path.isabs(config) or Path(config).resolve() != printer:
+        raise Problem("Moonraker could not confirm the same printer.cfg.")
+    result = moonraker("objects/query?print_stats=state&idle_timeout=state&pause_resume=is_paused")
+    status = result.get("status") if isinstance(result, dict) else None
+    if not isinstance(status, dict):
+        raise Problem("Missing printer status.")
+    def field(obj, name):
+        data = status.get(obj)
+        return data.get(name) if isinstance(data, dict) else None
+    if (field("print_stats", "state") not in ("standby", "complete", "cancelled")
+            or field("idle_timeout", "state") not in ("Idle", "Ready")
+            or field("pause_resume", "is_paused") is not False):
+        raise Problem("Printer is busy, paused or its idle state could not be confirmed.")
+
+
+def offer_restart(printer, interactive):
+    """Run outside the file transaction. A restart failure must not undo the install."""
+    requested = False
+    try:
+        if interactive and yes("Printer idle and safe to reset? Send FIRMWARE_RESTART now?"):
+            check_restart_target(printer)
+            requested = True
+            if moonraker("firmware_restart", "POST") != "ok":
+                raise Problem("Unexpected restart response.")
+            print("Moonraker accepted FIRMWARE_RESTART. Wait for Klipper to report Ready before EDDY_SETUP.")
+            return
+    except (KeyboardInterrupt, EOFError):
+        print()
+    except (OSError, http.client.HTTPException, ValueError, RuntimeError) as exc:
+        print(f"[WARN] Could not confirm firmware restart: {exc}")
+    if requested:
+        print("Check Klipper status before retrying. The restart may already be in progress.")
+    print("Configuration installed. If a restart is still needed, run FIRMWARE_RESTART in the "
+          "printer console when idle, before EDDY_SETUP.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
@@ -370,7 +428,9 @@ def main():
             print("Cancelled. No files changed.")
             return 0
         plan.apply(check)
-        print("Verified active sections and includes. Review the configuration and restart Klipper manually.")
+        print("Verified active sections and includes.")
+        if any(path.suffix in (".cfg", ".py") for path in plan.changes):
+            offer_restart(plan.root / "printer.cfg", sys.stdin.isatty() and not args.yes)
         return 0
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")
