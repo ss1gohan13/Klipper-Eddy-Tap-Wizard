@@ -1,0 +1,360 @@
+"""Offline integration tests. All file edits stay in a temporary directory."""
+import contextlib
+import io
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from eddy_config import Problem, Tree, read
+from install_eddy import build_plan
+
+BASE = """[printer]
+kinematics: corexy
+[mcu]
+serial: /dev/example
+[mcu EBBCan]
+canbus_uuid: abcdabcdabcd
+[stepper_x]
+position_min: -31
+position_max: 391
+[stepper_y]
+position_min: -19
+position_max: 386
+[stepper_z]
+position_min: -1
+[stepper_z1]
+[stepper_z2]
+[respond]
+[force_move]
+enable_force_move: True
+"""
+SAVED = """#*# <---------------------- SAVE_CONFIG ---------------------->
+#*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.
+#*#
+#*# [probe_eddy_current coil]
+#*# reg_drive_current = 13
+#*# tap_threshold = 900
+"""
+PROBE = """[probe_eddy_current coil]
+sensor_type: ldc1612
+descend_z: 0.5
+i2c_mcu: EBBCan
+i2c_software_scl_pin: EBBCan:PB3
+i2c_software_sda_pin: EBBCan:PB4
+x_offset: 0
+y_offset: 24.1
+"""
+MESH = """[bed_mesh]
+mesh_min: 15,25
+mesh_max: 355,350
+speed: 150 # custom
+probe_count: 13,13
+zero_reference_position: 188.5,185
+scan_overshoot: 8
+faulty_region_1_min: 21,26
+faulty_region_1_max: 30,40
+"""
+HOME = """[homing_override]
+axes: xyz
+gcode:
+    # leave this intact
+    {% if 'X' in params %}
+        G28 X
+    {% endif %}
+"""
+TILT = """[z_tilt]
+points:
+    20, 20
+    180, 320
+    330, 20
+z_positions:
+    -10, 0
+    180, 400
+    420, 0
+"""
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name).resolve()
+        self.root = home / "printer_data/config"
+        self.root.mkdir(parents=True)
+        self.extras = home / "klipper/klippy/extras"
+        self.extras.mkdir(parents=True)
+        (home / "klipper/.git").mkdir()
+        self.state = home / ".config/klipper-eddy-tap-wizard"
+        self.main = self.root / "printer.cfg"
+        self.dest = self.root / "eddy/eddy.cfg"
+        self.legacy = self.root / "eddy.cfg"
+        self.output = io.StringIO()
+        ctx = contextlib.redirect_stdout(self.output)
+        ctx.__enter__()
+        self.addCleanup(ctx.__exit__, None, None, None)
+
+    def plan(self, **kwargs):
+        return build_plan(self.root, self.state, self.extras, **kwargs)
+
+    def install(self, **kwargs):
+        plan, check = self.plan(**kwargs)
+        plan.apply(check)
+        return read(self.dest)
+
+    def legacy_layout(self):
+        self.main.write_text(BASE + "[include eddy.cfg]\n\n" + SAVED)
+        self.legacy.write_text("[include eddy_macros.cfg]\n[include eddy_setup_wizard.cfg]\n" +
+                               PROBE + HOME + TILT + MESH)
+
+    def test_coil_migration_and_repeat(self):
+        self.legacy_layout()
+        before = read(self.legacy)
+        plan, check = self.plan()
+        self.assertEqual(read(self.legacy), before)
+        self.assertFalse(self.dest.exists())
+        plan.apply(check)
+        data = read(self.dest)
+        tree = Tree(self.main)
+        self.assertIn(HOME, data)
+        self.assertIn("points:\n    20, 20\n    180, 320", data)
+        self.assertIn("speed: 150 # custom", data)
+        self.assertIn("#fade_start: 1", data)
+        self.assertIn("faulty_region_1_max: 30,40", data)
+        self.assertLess(data.index("speed: 150"), data.index("mesh_min: 15,25"))
+        self.assertEqual(tree.one("mcu EBBCan").path, self.main)
+        self.assertFalse(tree.one("mcu eddy"))
+        self.assertEqual(tree.probe().value("i2c_software_scl_pin"), "EBBCan:PB3")
+        self.assertIsNone(tree.probe().value("i2c_bus", None))
+        self.assertTrue(read(self.main).endswith(SAVED))
+        self.assertIn("# [include eddy.cfg]", read(self.main))
+        self.assertIn("# [probe_eddy_current coil]", read(self.legacy))
+        self.assertNotIn(self.legacy, tree.files)
+        manifest = next(self.root.glob("eddy_wizard_backups/*/manifest.json"))
+        entry = next(f for f in json.loads(read(manifest))["files"] if f["path"] == str(self.legacy))
+        self.assertEqual(read(manifest.parent / entry["backup"]), before)
+        self.assertFalse(self.plan()[0].changes)
+        self.assertFalse(self.plan(update=True)[0].changes)
+
+    def test_mixed_file_and_nested_wildcard(self):
+        self.main.write_text(BASE + "[include options/*.cfg]\n" + SAVED)
+        folder = self.root / "options"
+        folder.mkdir()
+        mixed = folder / "shared.cfg"
+        mixed.write_text("[include probe/hardware.cfg]\n" + MESH + "[gcode_macro CUSTOM]\ngcode:\n    M400\n")
+        (folder / "probe").mkdir()
+        hw = folder / "probe/hardware.cfg"
+        hw.write_text(PROBE)
+        (folder / "home.cfg").write_text(HOME)
+        self.install()
+        tree = Tree(self.main)
+        self.assertIn("[include options/*.cfg]", read(self.main))
+        self.assertIn("# [include probe/hardware.cfg]", read(mixed))
+        self.assertEqual(tree.one("gcode_macro CUSTOM").path, mixed)
+        self.assertIn("# [bed_mesh]", read(mixed))
+        self.assertIn("# [homing_override]", read(folder / "home.cfg"))
+        self.assertFalse(self.plan()[0].changes)
+
+    def test_four_z_corexy_uses_existing_gantry_and_custom_settings(self):
+        self.main.write_text(BASE.replace("-31", "0").replace("391", "323").replace("386", "364")
+                             + "[stepper_z3]\n[include options/probe/eddy.cfg]\n" + SAVED)
+        nested = self.root / "options/probe/eddy.cfg"
+        nested.parent.mkdir(parents=True)
+        nested.write_text(PROBE + MESH.replace("355,350", "310,340") +
+                          "[quad_gantry_level]\ngantry_corners:\n    -10,-10\n    340,370\n"
+                          "points:\n    20,25\n    20,310\n    290,310\n    290,25\n"
+                          "retries: 6\n[safe_z_home]\nhome_xy_position: 150,140\n")
+        data = self.install()
+        self.assertIn("# [include options/probe/eddy.cfg]", read(self.main))
+        self.assertIn("retries: 6", data)
+        self.assertIn("home_xy_position: 150,140", data)
+        self.assertIn("#[z_tilt]", data)
+        self.assertTrue(read(self.main).endswith(SAVED))
+
+    def test_existing_canonical_custom_text_and_missing_mesh(self):
+        self.main.write_text(BASE + "[include eddy/eddy.cfg]\n" + SAVED)
+        self.dest.parent.mkdir()
+        self.dest.write_text("# My own settings\n" + PROBE + HOME)
+        with patch("builtins.input", side_effect=["15", "25", "355", "350", "y", "8", "150",
+                                                  "160", "0", "n", "n"]):
+            data = self.install(guided=True)
+        self.assertIn("# My own settings\n" + PROBE + HOME, data)
+        self.assertIn("\nscan_overshoot: 8\n", data)
+        self.assertFalse(self.plan()[0].changes)
+
+    def test_custom_reset_target_and_unrelated_includes(self):
+        self.legacy_layout()
+        self.install()
+        reset = Tree(self.main).one("gcode_shell_command eddy_clear_calibration")
+        cmd = shlex.split(reset.value("command"))
+        self.assertEqual(cmd[-2:], ["--config", str(self.main)])
+        self.assertEqual(Path(cmd[1]), ROOT / "scripts/clear_eddy_calibration.py")
+
+    def test_conflict_with_other_destination_or_custom_macros(self):
+        self.legacy_layout()
+        self.dest.parent.mkdir()
+        self.dest.write_text(PROBE)
+        with self.assertRaisesRegex(Problem, "inactive"):
+            self.plan()
+        self.dest.unlink()
+        (self.root / "eddy_macros.cfg").write_text("[gcode_macro USER_DEFINED]\ngcode:\n    G28\n")
+        with self.assertRaisesRegex(Problem, "custom content"):
+            self.plan()
+        self.assertIn("[include eddy.cfg]", read(self.main))
+
+    def test_preserve_unchanged_files_on_stale_plan(self):
+        self.legacy_layout()
+        plan, check = self.plan()
+        edited = read(self.main) + "# user edit\n"
+        self.main.write_text(edited)
+        with self.assertRaisesRegex(Problem, "changed during review"):
+            plan.apply(check)
+        self.assertEqual(read(self.main), edited)
+        self.assertFalse(self.dest.exists())
+
+    def test_missing_offsets_zero_reference_and_inactive_canonical(self):
+        self.main.write_text(BASE + SAVED)
+        self.dest.parent.mkdir()
+        self.dest.write_text(PROBE.replace("x_offset: 0\n", "") +
+                             MESH.replace("zero_reference_position: 188.5,185\n", ""))
+        with patch("builtins.input", side_effect=["5", "180", "175"]):
+            self.install(guided=True)
+        tree = Tree(self.main)
+        self.assertEqual(tree.probe().value("x_offset"), "5")
+        self.assertEqual(tree.one("bed_mesh").value("zero_reference_position"), "180, 175")
+        self.assertFalse(self.plan()[0].changes)
+
+    def test_no_implicit_calibration_reuse(self):
+        self.main.write_text(BASE + SAVED)
+        with self.assertRaisesRegex(Problem, "Saved Eddy calibration"):
+            self.plan(guided=True)
+
+    def test_canonical_with_external_mesh_and_screws(self):
+        self.main.write_text(BASE + "[include eddy/eddy.cfg]\n" + SAVED)
+        self.dest.parent.mkdir()
+        self.dest.write_text("# Private notes\n" + PROBE + "[include ../mesh.cfg]\n")
+        (self.root / "mesh.cfg").write_text(MESH + "[bed_screws]\nscrew1: 10,10\n"
+                                            "screw2: 100,10\nscrew3: 50,100\n")
+        data = self.install()
+        self.assertIn("# [include ../mesh.cfg]", data)
+        self.assertIn("# Private notes", data)
+        self.assertIn("screw3: 50,100", data)
+        self.assertFalse(self.plan()[0].changes)
+
+    def test_shared_board_remains_in_original_file(self):
+        self.main.write_text(BASE + "[include old.cfg]\n" + SAVED)
+        old = self.root / "old.cfg"
+        old.write_text("[mcu eddy]\nserial: /dev/example\n[fan]\npin: eddy:gpio20\n" +
+                       PROBE.replace("EBBCan", "eddy") + MESH)
+        self.install()
+        self.assertIn("\n[include old.cfg]", read(self.main))
+        self.assertEqual(Tree(self.main).one("mcu eddy").path, old)
+
+    def test_fresh_qgl_and_screw_assists(self):
+        self.main.write_text(BASE + "[stepper_z3]\n" + MESH)
+        answers = ["1", "/dev/example", "0", "0", "n", "1", "2", "y",
+                   "-10", "-10", "400", "400", "20", "30", "20", "320",
+                   "320", "320", "320", "30", "y", "3", "20", "20", "50", "300",
+                   "300", "20", "y", "3", "20", "20", "50", "300", "300", "20", "CW-M4"]
+        with patch("builtins.input", side_effect=answers):
+            data = self.install(guided=True, machine="corexy")
+        self.assertIn("\n[quad_gantry_level]\n", data)
+        self.assertIn("\n[bed_screws]\n", data)
+        self.assertIn("\n[screws_tilt_adjust]\n", data)
+        self.assertIn("screw_thread: CW-M4", data)
+        self.assertFalse(self.plan()[0].changes)
+
+    def test_dedicated_board_and_temperature(self):
+        self.main.write_text(BASE + "[include eddy.cfg]\n" + SAVED)
+        self.legacy.write_text("[mcu eddy]\nserial: /dev/custom\n[temperature_sensor my_board]\n"
+                               "sensor_type: temperature_mcu\nsensor_mcu: eddy\n"
+                               "[temperature_probe coil]\nsensor_pin: eddy:gpio26\nsensor_type: Generic 3950\n" +
+                               PROBE.split("i2c_mcu")[0] + "i2c_mcu: eddy\ni2c_bus: custom\n"
+                               "x_offset: 0\ny_offset: 0\n" + MESH)
+        self.install()
+        tree = Tree(self.main)
+        for key in ("mcu eddy", "temperature_sensor my_board", "temperature_probe coil"):
+            self.assertEqual(tree.one(key).path, self.dest)
+        self.assertEqual(tree.probe().value("i2c_bus"), "custom")
+        self.assertFalse(self.plan()[0].changes)
+
+    def test_duplicate_and_broken_includes_never_write(self):
+        for extra in (MESH, "[include missing.cfg]\n", PROBE, "[safe_z_home]\nhome_xy_position: 10,10\n"):
+            self.legacy_layout()
+            original = extra + read(self.main)
+            self.main.write_text(original)
+            with self.assertRaises(Problem):
+                self.plan()
+            self.assertEqual(read(self.main), original)
+            self.assertFalse(self.dest.exists())
+
+    def test_failure_rolls_back(self):
+        self.legacy_layout()
+        before = {p: p.read_bytes() for p in (self.main, self.legacy)}
+        plan, _ = self.plan()
+        def fail():
+            raise Problem("injected failure")
+        with self.assertRaises(Problem):
+            plan.apply(fail)
+        for p, data in before.items():
+            self.assertEqual(p.read_bytes(), data)
+        self.assertFalse(self.dest.exists())
+        self.assertFalse((self.extras / "gcode_shell_command.py").exists())
+
+    def test_travel_and_overshoot(self):
+        for mesh in (MESH.replace("355,350", "390,350"), MESH.replace("15,25", "15,0"),
+                     MESH.replace("overshoot: 8", "overshoot: 0")):
+            self.main.write_text(BASE + PROBE + mesh)
+            with self.assertRaises(Problem):
+                self.plan()
+
+    def test_fresh_hardware(self):
+        for mode, identity in (("1", "/dev/example"), ("2", "aaaabbbbcccc"), ("3", "EBBCan")):
+            with self.subTest(mode=mode):
+                self.main.write_text(BASE)
+                answers = [mode, identity]
+                if mode == "3":
+                    answers += ["2", "PB3", "PB4"]
+                answers += ["20", "0", "5", "10", "330", "300", "n", "180", "150"]
+                if mode != "3":
+                    answers += ["n"]
+                answers += ["2", "160", "150", "0", "n", "n"]
+                with patch("builtins.input", side_effect=answers):
+                    plan, _ = self.plan(guided=True)
+                data = plan.changes[self.dest].decode()
+                self.assertIn(identity, data)
+                self.assertIn("\n[safe_z_home]\nhome_xy_position: 160, 150", data)
+                self.assertIn("#scan_overshoot:", data)
+                self.assertNotIn("\n[temperature_probe", data)
+                self.assertFalse(self.dest.exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Bash and POSIX links")
+    def test_shell_preview_install_and_uninstall(self):
+        self.legacy_layout()
+        env = dict(os.environ, HOME=str(self.root.parents[1]), XDG_CONFIG_HOME=str(self.state.parent),
+                   CONFIG_DIR=str(self.root), KLIPPER_DIR=str(self.extras.parents[1]),
+                   KLIPPER_EXTRAS_DIR=str(self.extras))
+        env.pop("SUDO_USER", None)
+        def run(*args):
+            result = subprocess.run(["bash", str(ROOT / "install.sh"), *args], env=env,
+                                    input="", text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+        self.assertIn("Preview only", run("--preview"))
+        self.assertFalse(self.dest.exists())
+        self.assertIn("Verified active", run("--yes"))
+        self.assertIn("No changes required", run("--yes"))
+        self.assertIn("Full Eddy Uninstall complete", run("--uninstall-all", "--yes"))
+        self.assertTrue(read(self.main).endswith(SAVED))
+        self.assertIn(HOME, read(self.main))
+
+
+if __name__ == "__main__":
+    unittest.main()

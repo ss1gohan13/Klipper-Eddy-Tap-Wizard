@@ -572,27 +572,23 @@ The current `test` installer menu provides:
 3) Uninstall Wizard Only
 4) Full Eddy Uninstall
 5) Detect only
-6) Remove Eddy Patch for Klipper Update
-7) Exit
+6) Exit
 ```
 
-During installation, the installer:
+**Preview the changes first** from a checkout of the test branch.
 
-- Scans the active Klipper configuration tree
-- Searches for existing Eddy-related configuration
-- Identifies the current Eddy configuration state
-- Preserves user-owned configuration whenever possible
-- Creates backups before modifying configuration
-- Normalizes the Wizard into the canonical `config/eddy/` layout
-- Installs the Wizard support files
-- Verifies `zero_reference_position`
-- Verifies required Python dependencies
-- Validates Eddy Tap negative Z travel
-- Verifies the resulting installation
-- Restarts Klipper after successful installation
+```bash
+./install.sh --preview
+```
+
+This uses the same questions and checks as Install / Repair and shows a local configuration diff. It creates no backups, writes no files and never restarts Klipper. Use `--detect-only` for discovery alone.
+
+For an interactive installation, select **Install / Repair**. Choose your machine layout, review the detected hardware and enter missing values. Type `cancel` at a setup question to stop. At the final plan, Enter declines the installation. Explicit `--yes` skips confirmation for fully specified configurations. It cannot guess missing hardware or coordinates.
+
+After approval, the installer backs up changed files, installs the support files, centralizes applicable sections, and checks the active includes and sections again. If a write or final verification fails, it attempts to restore the previous files automatically. Review the result and **restart Klipper manually** before using `EDDY_SETUP`.
 
 > [!IMPORTANT]
-> The current `test` installer does not yet create or repair `[respond]` or `[force_move]`. Confirm those required sections are present before running `EDDY_SETUP`.
+> Confirm `[respond]`, `[force_move]` with `enable_force_move: True`, Z travel and physical clearances before calibration. The installer leaves stepper settings and travel limits unchanged. Its offline checks cannot establish that a printer can physically reach every point.
 
 <details>
 <summary>↳ <strong>Fresh Installation</strong></summary>
@@ -601,14 +597,11 @@ During installation, the installer:
 
 For a fresh Eddy setup, the installer prompts for the information it cannot safely determine automatically.
 
-This may include:
-
-- USB serial path or CAN UUID
-- Probe X offset
-- Probe Y offset
-- Bed mesh geometry
-- Zero reference position
-- Temperature compensation defaults
+- Select USB, CAN, or Coil on an existing MCU. For an existing toolboard, specify a hardware bus or software I2C pins. A single compatible inactive Coil setup can supply defaults after confirmation.
+- Confirm the probe offsets before selecting mesh boundaries. For Cartesian, CoreXY and CoreXZ configurations the installer displays travel, including negative minima. Mesh points are probe coordinates. The nozzle must reach each point minus the offset. Use the actual bed edges and avoid clips.
+- New rectangular meshes use the template defaults with optional rapid-scan overshoot. Its maximum is the smaller remaining X clearance. Declining leaves it commented out. Existing round meshes require a manual reach check.
+- Choose a zero reference reachable by both the nozzle and probe. Preserve existing homing or choose a method if needed. Review any generated override before use.
+- New optional sections require the appropriate hardware and coordinates. Z tilt needs independent drivers. Quad gantry leveling is offered for four Z steppers on a moving gantry. The installer also offers bed screws and probe-assisted screw adjustment.
 
 The generated user-owned Eddy configuration is placed at:
 
@@ -630,11 +623,7 @@ The generated user-owned Eddy configuration is placed at:
 
 <br>
 
-If an existing native `[probe_eddy_current ...]` configuration is found, the installer attempts to preserve the existing configuration rather than replacing it.
-
-Dedicated Eddy configuration files may be moved into the canonical `config/eddy/` directory.
-
-If the Eddy probe exists inside a mixed printer configuration file, only explicitly selected Eddy-related sections should be migrated.
+The installer uses the template layout and preserves the active native probe name, offsets, hardware options, mesh, homing and leveling settings. It comments out migrated originals and redundant direct includes. See [Configuration Migration](#configuration-migration) for details.
 
 </details>
 
@@ -676,7 +665,6 @@ The following features require additional files and are covered separately under
 
 - `EDDY_CLEAR_CALIBRATION`
 - `gcode_shell_command.py`
-- The project's Tap thermal-calibration compatibility behavior in `temperature_probe.py`
 
 ### Before You Begin
 
@@ -1148,67 +1136,9 @@ cp ~/Klipper-Eddy-Tap-Wizard/klipper/klippy/extras/gcode_shell_command.py \
 
 Restart Klipper after installing the Python extra.
 
-#### C. Tap Thermal Calibration / `temperature_probe.py`
+#### C. Tap Thermal Calibration
 
-The Wizard may require compatibility behavior in:
-
-```text
-~/klipper/klippy/extras/temperature_probe.py
-```
-
-for:
-
-```text
-TEMPERATURE_PROBE_CALIBRATE ... METHOD=tap
-```
-
-The automatic installer checks whether current native Klipper already contains the required behavior, detects compatible custom copies, refuses unknown local modifications, and only installs the project patch when needed.
-
-Because of that, **manual replacement of `temperature_probe.py` is intentionally not the first fallback recommendation**.
-
-If you only need:
-
-- LDC calibration
-- Main Eddy calibration
-- Eddy Tap threshold calibration
-
-you can use the Core Manual Install without manually replacing `temperature_probe.py`.
-
-If you need Tap-based thermal compensation and the automatic installer cannot perform the compatibility check, first inspect your Klipper file:
-
-```bash
-cd ~/klipper
-git status --short klippy/extras/temperature_probe.py
-```
-
-If that file is already modified, stop and review the existing modification before replacing it.
-
-If you intentionally choose to use the project compatibility copy, create a backup first:
-
-```bash
-cp ~/klipper/klippy/extras/temperature_probe.py \
-   ~/klipper/klippy/extras/temperature_probe.py.before_eddy_manual
-```
-
-Then copy the project version:
-
-```bash
-cp ~/Klipper-Eddy-Tap-Wizard/klipper/klippy/extras/temperature_probe.py \
-   ~/klipper/klippy/extras/temperature_probe.py
-```
-
-> [!WARNING]
-> This intentionally makes the Klipper Git working tree locally modified.
->
-> Before updating Klipper, restore/review the modified `temperature_probe.py`. The automatic installer's **Remove Eddy Patch for Klipper Update** option normally manages this lifecycle when the installer owns the patch.
-
-Restart Klipper after making Python-file changes:
-
-```bash
-sudo systemctl restart klipper
-```
-
----
+This branch uses the installed Klipper temperature probe module. Check that your Klipper supports the calibration method before using thermal compensation.
 
 ### Manual Install Does Not Perform Installer Safety Checks
 
@@ -1219,7 +1149,6 @@ A manual fallback bypasses several protections provided by `install.sh`, includi
 - Duplicate-section checks
 - Automatic backups for every managed change
 - Ownership hashing for managed files
-- `temperature_probe.py` Git/ownership checks
 - Automatic negative Z travel validation
 - Automatic final installation verification
 
@@ -1337,37 +1266,6 @@ It reports:
 - Active Eddy-NG probes
 - Inactive Eddy migration candidates
 - Final Eddy classification
-
-</details>
-
-<details>
-<summary><strong>Prepare Klipper for Update</strong></summary>
-
-<br>
-
-Select:
-
-```text
-6) Remove Eddy Patch for Klipper Update
-```
-
-or run:
-
-```bash
-./install.sh --prepare-klipper-update
-```
-
-The Wizard may use a compatibility modification to Klipper's:
-
-```text
-klippy/extras/temperature_probe.py
-```
-
-This option restores Klipper's own current Git `HEAD` version when the Wizard-managed compatibility patch is present.
-
-It leaves the Eddy configuration and saved calibration unchanged.
-
-After updating Klipper, run **Install / Repair** again. The compatibility patch is only reinstalled if the updated Klipper version still requires it.
 
 </details>
 
@@ -1666,61 +1564,7 @@ If no active `[bed_mesh]` exists during a fresh installation, the installer can 
 
 The canonical `eddy.cfg` template may contain commented reference examples for compatible printer sections.
 
-The installer can optionally consolidate existing active sections into `eddy.cfg`.
-
-<details>
-<summary>↳ <strong>bed_screws</strong></summary>
-
-<br>
-
-Existing `[bed_screws]` configuration may remain in its current file or optionally be moved into `eddy.cfg`.
-
-</details>
-
-<details>
-<summary>↳ <strong>screws_tilt_adjust</strong></summary>
-
-<br>
-
-Existing `[screws_tilt_adjust]` configuration may remain in its current file or optionally be moved into `eddy.cfg`.
-
-</details>
-
-<details>
-<summary>↳ <strong>safe_z_home</strong></summary>
-
-<br>
-
-Existing `[safe_z_home]` configuration may remain in its current file or optionally be moved into `eddy.cfg`.
-
-</details>
-
-<details>
-<summary>↳ <strong>homing_override</strong></summary>
-
-<br>
-
-Existing `[homing_override]` configuration may remain in its current file or optionally be moved into `eddy.cfg`.
-
-</details>
-
-<details>
-<summary>↳ <strong>z_tilt</strong></summary>
-
-<br>
-
-Existing `[z_tilt]` configuration may remain in its current file or optionally be moved into `eddy.cfg`.
-
-</details>
-
-<details>
-<summary>↳ <strong>quad_gantry_level</strong></summary>
-
-<br>
-
-Existing `[quad_gantry_level]` configuration may remain in its current file or optionally be moved into `eddy.cfg`.
-
-</details>
+When migrating, Install / Repair centralizes the active `bed_screws`, `screws_tilt_adjust`, `safe_z_home` or `homing_override`, and `z_tilt` or `quad_gantry_level` sections automatically. Inactive examples remain commented. If two incompatible methods are active, review the conflict before running the installer again.
 
 </details>
 
@@ -1782,59 +1626,23 @@ Active configuration files are never skipped solely because they look like backu
 
 </details>
 
-<details>
-<summary><strong>Configuration Migration</strong></summary>
+### Configuration Migration
 
-<br>
+The installer reads the active includes starting at `printer.cfg`. It treats commented sections and Klipper's saved calibration block separately. Active Eddy-NG configurations, ambiguous probes, duplicate migration targets, missing exact include targets, and conflicting destination files need manual review before migration. Empty wildcard matches are allowed.
 
-<details>
-<summary>↳ <strong>Dedicated Eddy Configurations</strong></summary>
+- A new `eddy/eddy.cfg` follows the bundled template. Existing options take precedence, including custom settings and multiline coordinate lists. Missing optional recommendations stay commented. Custom homing G-code is copied intact.
+- Existing canonical files retain their layout. Install / Repair can supply missing settings and add external sections. Normal updates refuse edits to the user's configuration.
+- Dedicated Eddy hardware, matching temperature compensation and active mesh, homing and leveling sections are centralized together. Primary and shared toolboard MCUs, unrelated sections, steppers and the saved calibration block stay in place. Unrecognized MCU names stay in their original files.
+- Migrated lines remain between `Migrated by Eddy Tap Wizard` comments. An exact include is commented only if its target has no active content left or it is a replaced Wizard support include. Mixed files and wildcard includes remain active.
+- An existing `[save_variables]` is retained. If missing, the installer adds one above the original `printer.cfg` content.
 
-<br>
+**Recovery.** Before applying the plan the installer creates a timestamped folder under `eddy_wizard_backups/`. The migration's `manifest.json` maps every changed path to its original backup or indicates a newly created file with `null`. For manual recovery, review any later edits, restore the listed originals together, and remove only newly created files that you have verified still belong to that installation. Full uninstall is a separate operation. It restores portable settings to `printer.cfg` and does not reactivate the commented Eddy hardware.
 
-A dedicated Eddy configuration can be moved into:
+To run the offline tests on Linux using disposable configurations:
 
-```text
-~/printer_data/config/eddy/eddy.cfg
+```bash
+python3 -B tests/test_installer.py -v
 ```
-
-The installer creates backups before moving configuration.
-
-Old exact include references are removed when the canonical include is activated.
-
-</details>
-
-<details>
-<summary>↳ <strong>Mixed Configuration Files</strong></summary>
-
-<br>
-
-If the native Eddy probe is defined inside a mixed printer configuration file, the installer avoids moving unrelated printer configuration.
-
-Only Eddy-related or explicitly selected compatible sections should be migrated.
-
-</details>
-
-<details>
-<summary>↳ <strong>Optional Section Consolidation</strong></summary>
-
-<br>
-
-Compatible active printer sections can optionally be moved into `eddy.cfg`.
-
-The default behavior is to leave them where they are unless the user chooses to consolidate them.
-
-Before migration:
-
-- The source file is backed up
-- `eddy.cfg` is backed up
-- The exact active section is copied
-- The commented template example is replaced
-- The original active section is removed
-
-</details>
-
-</details>
 
 <details>
 <summary><strong>File Ownership & Updates</strong></summary>
@@ -1867,19 +1675,6 @@ Installer-managed files may be updated when the project changes.
 <summary><strong>Python Modifications</strong></summary>
 
 <br>
-
-<details>
-<summary>↳ <strong>temperature_probe.py</strong></summary>
-
-<br>
-
-The project includes a modified Klipper `temperature_probe.py`.
-
-The compatibility copy is used only while native Klipper lacks the behavior required by the Wizard's Tap-based thermal calibration.
-
-The installer checks the current Klipper Git `HEAD`, detects Wizard-owned or compatible custom copies, and refuses to overwrite unknown local modifications.
-
-</details>
 
 <details>
 <summary>↳ <strong>gcode_shell_command.py</strong></summary>
