@@ -667,7 +667,7 @@ This is enough to add the main guided Wizard and worker macros around an existin
 
 The following features require additional files and are covered separately under **Optional Full-Feature Manual Components**:
 
-- `_EDDY_CLEAR_CALIBRATION`
+- `EDDY_CLEAR_CALIBRATION`
 - `gcode_shell_command.py`
 
 ### Before You Begin
@@ -1038,9 +1038,9 @@ are active through `eddy/eddy.cfg`.
 >
 > If the **Core Manual Install** is sufficient for what you are testing, stop there.
 
-#### A. `_EDDY_CLEAR_CALIBRATION`
+#### A. `EDDY_CLEAR_CALIBRATION`
 
-`_EDDY_CLEAR_CALIBRATION` requires all of the following:
+`EDDY_CLEAR_CALIBRATION` requires all of the following:
 
 ```text
 eddy_clear_calibration.cfg
@@ -1279,11 +1279,11 @@ It reports:
 
 ### Dashboard and renamed commands
 
-The Wizard has one dashboard button, `EDDY_TAP_SETUP`. All other Wizard macros start with an underscore and remain callable from the console. Install / Repair backs up active files and updates direct calls, including both the macro name and any references in Wizard prompts. Review the plan before applying. Check slicer start and end G-code, other external scripts, and dynamically generated commands separately.
+The Wizard has two dashboard buttons, `EDDY_TAP_SETUP` and `EDDY_CLEAR_CALIBRATION`. All other Wizard macros start with an underscore and remain callable from the console. Install / Repair backs up active files and updates direct calls, including both the macro name and any references in Wizard prompts. Review the plan before applying. Check slicer start and end G-code, other external scripts, and dynamically generated commands separately.
 
 The installer looks for Fluidd and Mainsail settings through local Moonraker on port 7125. When the printer configuration matches, it creates or reuses the Eddy category in Fluidd and the Eddy group in Mainsail. It saves the original macro settings with the configuration backups before applying changes. Preview only reads these settings. If a dashboard is missing or unavailable, open it and rerun Install / Repair after resolving connectivity or access issues.
 
-After a firmware restart, refresh the dashboard. Mainsail Simple mode still displays the setup button in the regular macro panel. To display groups, select **Settings → Macros → Expert**. Changing modes can hide ungrouped macros, so the installer leaves your current mode alone.
+After a firmware restart, refresh the dashboard. Mainsail Simple mode still displays both buttons in the regular macro panel. To display groups, select **Settings → Macros → Expert**. Changing modes can hide ungrouped macros, so the installer leaves your current mode alone.
 
 | Previous command | Current command |
 | --- | --- |
@@ -1291,7 +1291,8 @@ After a firmware restart, refresh the dashboard. Mainsail Simple mode still disp
 | EDDY_TEMP_CALIBRATE | _EDDY_TEMP_CALIBRATE |
 | SET_Z_FROM_PROBE | _SET_Z_FROM_PROBE |
 | SAVE_EDDY_TAP_OFFSET | _SAVE_EDDY_TAP_OFFSET |
-| EDDY_CLEAR_CALIBRATION | _EDDY_CLEAR_CALIBRATION |
+
+After LDC, Z and Tap calibration are saved, open `EDDY_TAP_SETUP` to choose a single stage. You can revisit LDC drive current, Z height, Tap threshold or the Tap offset. A matching temperature probe adds thermal calibration. Selecting a stage opens its instructions or confirmation. There is no need to clear all results first. The separate Clear Calibration button still requires confirmation.
 
 All other previously visible calibration helpers now take a leading underscore. Existing print macros that call these helpers depend on the Wizard. Review those calls before uninstalling.
 
@@ -1441,7 +1442,7 @@ SAVE_CONFIG
 When the clear-calibration support files are installed, calibration can be cleared with:
 
 ```gcode
-_EDDY_CLEAR_CALIBRATION
+EDDY_CLEAR_CALIBRATION
 ```
 
 Individual setup stages can also be rerun directly using the corresponding Wizard commands.

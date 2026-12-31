@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from eddy_config import Problem
-from eddy_dashboard import dashboard_changes, SETUP
+from eddy_dashboard import dashboard_changes, SETUP, CLEAR
 from install_eddy import Plan, plan_dashboards
 
 
@@ -22,12 +22,14 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(after["categories"], original["categories"])
         self.assertEqual(after["stored"][0], original["stored"][0])
         self.assertEqual(after["stored"][1], dict(name=SETUP, color="blue", visible=True, categoryId="old"))
+        self.assertEqual(after["stored"][2], dict(name=CLEAR, visible=True, categoryId="old",
+                                                  disabledWhilePrinting=True))
         self.assertEqual(after["expanded"], [3])
         self.assertEqual(dashboard_changes("fluidd", after), after)
 
     def test_mainsail_simple_and_expert(self):
         for mode in ("simple", "expert"):
-            original = dict(mode=mode, hiddenMacros=["HOME", "EDDY_SETUP"],
+            original = dict(mode=mode, hiddenMacros=["HOME", "EDDY_SETUP", CLEAR, "_eddy_clear_calibration"],
                             macrogroups={"first": dict(name="Mine", macros=[{"name": "OTHER"},
                                                                              {"name": "EDDY_SETUP"}])})
             after = dashboard_changes("mainsail", original)
@@ -35,7 +37,7 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(after["hiddenMacros"], ["HOME"])
             self.assertEqual(after["macrogroups"]["first"]["macros"], [{"name": "OTHER"}])
             eddy = next(g for g in after["macrogroups"].values() if g["name"] == "Eddy")
-            self.assertEqual(eddy["macros"][0]["name"], SETUP)
+            self.assertEqual([m["name"] for m in eddy["macros"]], [SETUP, CLEAR])
             self.assertTrue(eddy["showInStandby"])
             self.assertFalse(eddy["showInPrinting"])
             self.assertEqual(dashboard_changes("mainsail", after), after)

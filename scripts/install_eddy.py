@@ -421,7 +421,7 @@ def plan_dashboards(plan):
             after = dashboard_changes(ui, before)
             if before != after:
                 plan.dashboards[ui] = (before, after)
-                plan.messages.append(f"Group EDDY_TAP_SETUP under Eddy in {ui}")
+                plan.messages.append(f"Group EDDY_TAP_SETUP and EDDY_CLEAR_CALIBRATION under Eddy in {ui}")
             if ui == "mainsail" and after.get("mode") != "expert":
                 plan.messages.append("Mainsail Simple mode kept. To display Eddy, select Settings > Macros > Expert.")
         except DASHBOARD_ERRORS as exc:

@@ -49,9 +49,11 @@ class ThermalTest(unittest.TestCase):
         return self.templates[macro].render(printer=self.printer, params=params, action_raise_error=fail)
 
     def test_guided_and_standalone(self):
-        self.assertIn("_EDDY_SETUP_TEMP_RUN TARGET=80", self.render("EDDY_TAP_SETUP"))
+        self.assertEqual(self.render("EDDY_TAP_SETUP").strip(), "_EDDY_SETUP_ROUTE")
+        self.assertIn("_EDDY_SETUP_TEMP_RUN TARGET=80", self.render("_EDDY_SETUP_ROUTE", STAGE="thermal"))
         self.assertIn("_EDDY_TEMP_CALIBRATE TARGET=80", self.render("_EDDY_SETUP_TEMP_RUN"))
-        self.assertIn("_EDDY_SETUP_TEMP_RUN TARGET=70", self.render("EDDY_TAP_SETUP", TARGET="70"))
+        self.assertIn("_EDDY_SETUP_ROUTE TARGET=70", self.render("EDDY_TAP_SETUP", TARGET="70"))
+        self.assertIn("_EDDY_SETUP_TEMP_RUN TARGET=70", self.render("_EDDY_SETUP_ROUTE", STAGE="thermal", TARGET="70"))
         self.assertIn("_EDDY_TEMP_CALIBRATE TARGET=70", self.render("_EDDY_SETUP_TEMP_RUN", TARGET="70"))
         self.assertIn("TARGET=80.0 MANUAL_METHOD=tap", self.render("_EDDY_TEMP_CALIBRATE"))
         for value in ("", "bad", "-1", "32", "nan", "inf"):
@@ -62,16 +64,70 @@ class ThermalTest(unittest.TestCase):
         self.assertNotIn(" METHOD=tap", command)
         self.assertIn("PROBE METHOD=tap", self.render("_SET_Z_FROM_PROBE", METHOD="tap"))
 
-    def test_only_one_button_and_no_missing_references(self):
-        self.assertEqual([name for name in self.templates if not name.startswith("_")], ["EDDY_TAP_SETUP"])
+    def test_two_buttons_and_no_missing_references(self):
+        self.assertEqual([name for name in self.templates if not name.startswith("_")],
+                         ["EDDY_TAP_SETUP", "EDDY_CLEAR_CALIBRATION"])
         for name, body in self.bodies.items():
             for command in re.findall(r"\b(?:_?EDDY_[A-Z_]+|_?SET_Z_FROM_PROBE|_?SAVE_EDDY_TAP_OFFSET|"
                                       r"_RELOAD_Z_OFFSET_FROM_PROBE)\b", body):
                 self.assertIn(command, self.templates, name)
         self.printer["save_variables"]["variables"]["eddy_setup_active"] = 1
-        self.assertIn("EDDY_TAP_SETUP TARGET=70", self.render("_EDDY_SETUP_AUTO_RESUME"))
-        self.assertIn("_EDDY_SETUP_CANCEL", self.render("EDDY_TAP_SETUP"))
-        self.assertIn("_EDDY_CLEAR_CALIBRATION_CONFIRM", self.render("_EDDY_CLEAR_CALIBRATION"))
+        self.assertIn("_EDDY_SETUP_ROUTE STAGE=resume TARGET=70", self.render("_EDDY_SETUP_AUTO_RESUME"))
+        self.assertIn("_EDDY_SETUP_CANCEL", self.render("_EDDY_SETUP_ROUTE"))
+        self.assertIn("_EDDY_CLEAR_CALIBRATION_CONFIRM", self.render("EDDY_CLEAR_CALIBRATION"))
+
+    def test_calibration_menu_and_repeat(self):
+        config = self.printer["configfile"]["config"]
+        config["temperature_probe eddy"]["drift_calibration"] = "data"
+        menu = self.render("_EDDY_SETUP_ROUTE")
+        self.assertIn("Choose Calibration", menu)
+        self.assertTrue(all(line.strip().startswith("RESPOND ") for line in menu.splitlines() if line.strip()))
+        for stage, helper in (("ldc", "_EDDY_LDC_CALIBRATE"), ("z", "_EDDY_CURRENT_CALIBRATE"),
+                              ("offset", "_SAVE_EDDY_TAP_OFFSET")):
+            self.assertIn("_EDDY_SETUP_ROUTE STAGE=" + stage + "|", menu)
+            confirm = self.render("_EDDY_SETUP_ROUTE", STAGE=stage)
+            self.assertIn("_EDDY_SETUP_RECALIBRATE STAGE=" + stage, confirm)
+            self.assertNotIn(helper, confirm)
+            self.assertIn(helper, self.render("_EDDY_SETUP_RECALIBRATE", STAGE=stage))
+        self.assertIn("_EDDY_SETUP_TAP_PREFLIGHT", self.render("_EDDY_SETUP_ROUTE", STAGE="tap"))
+        self.assertIn("_EDDY_SETUP_TAP_RUN", self.render("_EDDY_SETUP_TAP_PREFLIGHT"))
+        self.assertIn("STAGE=thermal TARGET=80", menu)
+        self.assertIn("_EDDY_SETUP_TEMP_RUN TARGET=80", self.render("_EDDY_SETUP_ROUTE", STAGE="thermal"))
+        self.assertIn("STAGE=thermal TARGET=75", self.render("_EDDY_SETUP_TEMP_ADJUST", DELTA=5))
+        for stage in ("review", "resume"):
+            self.assertIn("_EDDY_SETUP_COMPLETE", self.render("_EDDY_SETUP_ROUTE", STAGE=stage))
+        self.assertIn("Thermal Compensation: Calibrated", self.render("_EDDY_SETUP_COMPLETE"))
+
+    def test_optional_thermal_and_initial_setup(self):
+        config = self.printer["configfile"]["config"]
+        self.assertIn("Choose Calibration", self.render("_EDDY_SETUP_ROUTE"))
+        self.assertIn("_EDDY_SETUP_TEMP_RUN", self.render("_EDDY_SETUP_ROUTE", STAGE="resume"))
+        del config["temperature_probe eddy"]
+        self.assertNotIn("STAGE=thermal", self.render("_EDDY_SETUP_ROUTE"))
+        self.assertIn("_EDDY_SETUP_COMPLETE", self.render("_EDDY_SETUP_ROUTE", STAGE="resume"))
+        for field, command in (("tap_threshold", "TAP_PREFLIGHT"), ("calibrate", "CURRENT_PREP"),
+                               ("reg_drive_current", "LDC_PREP")):
+            del config["probe_eddy_current eddy"][field]
+            prompt = self.render("_EDDY_SETUP_ROUTE")
+            self.assertIn("_EDDY_SETUP_" + command, prompt)
+            self.assertNotIn("Choose Calibration", prompt)
+
+    def test_stale_prompts_and_pending_results(self):
+        self.pending["probe_eddy_current eddy"] = dict(tap_z_offset="0.05")
+        self.assertIn("Save & Continue", self.render("_EDDY_SETUP_ROUTE"))
+        self.pending.clear()
+        self.temp["in_calibration"] = True
+        self.assertIn("Thermal Calibration Active", self.render("_EDDY_SETUP_ROUTE", STAGE="z"))
+        self.temp["in_calibration"] = False
+        for action in ("RECALIBRATE", "TEMP_RUN", "TAP_RUN", "LDC_PREP", "LDC_CONTINUE", "CURRENT_PREP"):
+            self.assertTrue(self.bodies["_EDDY_SETUP_" + action].strip().startswith("_EDDY_SETUP_CHECK_IDLE"))
+        for state in ("printing", "paused", "standby"):
+            self.printer["print_stats"] = dict(state=state)
+            self.printer["manual_probe"]["is_active"] = state == "standby"
+            for macro in ("_EDDY_SETUP_ROUTE", "_EDDY_SETUP_CHECK_IDLE", "EDDY_CLEAR_CALIBRATION",
+                          "_EDDY_CLEAR_CALIBRATION_CONFIRM"):
+                with self.assertRaises(ValueError):
+                    self.render(macro)
 
     def test_forced_and_final_samples(self):
         self.temp["in_calibration"] = True

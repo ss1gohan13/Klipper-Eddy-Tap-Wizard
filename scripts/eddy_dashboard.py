@@ -5,7 +5,9 @@ from uuid import uuid4
 from eddy_config import Problem
 
 SETUP = "EDDY_TAP_SETUP"
-SETUP_NAMES = ("eddy_setup", SETUP.lower())
+CLEAR = "EDDY_CLEAR_CALIBRATION"
+BUTTONS = {SETUP: "eddy_setup", CLEAR: "_eddy_clear_calibration"}
+BUTTON_NAMES = {name.lower() for name in BUTTONS} | set(BUTTONS.values())
 
 
 def entries(value):
@@ -33,14 +35,15 @@ def fluidd(macros):
     key, category = eddy_group((c.get("id"), c) for c in categories)
     if category is None:
         categories.append({"id": key, "name": "Eddy"})
-    setup = next((m for m in stored if m["name"].lower() == SETUP.lower()), None)
-    if setup is None:
-        setup = next((m for m in stored if m["name"].lower() == "eddy_setup"), None)
-    if setup is None:
-        setup = {"disabledWhilePrinting": True}
-        stored.append(setup)
-    setup.update(name=SETUP, visible=True, categoryId=key)
-    stored[:] = [m for m in stored if m is setup or m["name"].lower() not in SETUP_NAMES]
+    for name, legacy in BUTTONS.items():
+        button = next((m for m in stored if m["name"].lower() == name.lower()), None)
+        if button is None:
+            button = next((m for m in stored if m["name"].lower() == legacy), None)
+        if button is None:
+            button = {"disabledWhilePrinting": True}
+            stored.append(button)
+        button.update(name=name, visible=True, categoryId=key)
+        stored[:] = [m for m in stored if m is button or m["name"].lower() not in (name.lower(), legacy)]
 
 
 def mainsail(macros):
@@ -56,15 +59,27 @@ def mainsail(macros):
     hidden = macros.get("hiddenMacros", [])
     if not isinstance(hidden, list) or not all(isinstance(name, str) for name in hidden):
         raise Problem("Unrecognized Mainsail visibility settings.")
-    hidden[:] = [name for name in hidden if name.lower() not in SETUP_NAMES]
+    hidden[:] = [name for name in hidden if name.lower() not in BUTTON_NAMES]
+    group["showInStandby"] = True
+    existing = {}
     for bucket in groups.values():
         items = entries(bucket.get("macros", []))
-        items[:] = [m for m in items if m["name"].lower() not in SETUP_NAMES or
-                    (bucket is group and m["name"] == SETUP)]
+        kept = []
+        for item in items:
+            name = item["name"].upper()
+            if name.lower() not in BUTTON_NAMES:
+                kept.append(item)
+            elif bucket is group and name in BUTTONS and name not in existing:
+                item.update(name=name, **visibility)
+                existing[name] = item
+                kept.append(item)
+        items[:] = kept
     items = group.setdefault("macros", [])
-    if not any(m["name"] == SETUP for m in items):
-        pos = max((int(m.get("pos", 0)) for m in items), default=0) + 1
-        items.append(dict(name=SETUP, pos=pos, color="group", **visibility))
+    for name in BUTTONS:
+        if name not in existing:
+            pos = max((int(m.get("pos", 0)) for m in items), default=0) + 1
+            color = "error" if name == CLEAR else "group"
+            items.append(dict(name=name, pos=pos, color=color, **visibility))
 
 
 def dashboard_changes(ui, previous):

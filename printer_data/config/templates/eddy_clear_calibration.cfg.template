@@ -18,7 +18,7 @@ timeout: 10.
 verbose: True
 
 
-[gcode_macro _EDDY_CLEAR_CALIBRATION]
+[gcode_macro EDDY_CLEAR_CALIBRATION]
 description: Clear saved Eddy calibration data and restart into an uncalibrated state
 gcode:
     {% set ns = namespace(probe="", count=0) %}
@@ -37,7 +37,7 @@ gcode:
         )}
     {% elif ns.count > 1 %}
         {action_raise_error(
-            "Multiple Eddy probes detected. _EDDY_CLEAR_CALIBRATION currently supports one configured Eddy probe."
+            "Multiple Eddy probes detected. EDDY_CLEAR_CALIBRATION currently supports one configured Eddy probe."
         )}
     {% endif %}
 
@@ -98,6 +98,11 @@ gcode:
         {action_raise_error(
             "Unable to uniquely identify the Eddy probe."
         )}
+    {% endif %}
+
+    {% if printer.manual_probe.is_active or
+          ("print_stats" in printer and printer.print_stats.state|lower in ("printing", "paused")) %}
+        {action_raise_error("Print or manual probe active. Reopen Clear Calibration when idle.")}
     {% endif %}
 
     # Recheck thermal calibration state at confirmation time.
