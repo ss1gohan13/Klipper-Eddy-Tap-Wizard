@@ -16,10 +16,11 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from eddy_config import (INCLUDE, WIZARD, Problem, Tree, add_to_canonical,
+from eddy_config import (INCLUDE, LEGACY_KEYS, WIZARD, Problem, Tree, add_to_canonical, migrate_calls,
                          choose_sections, comment_sources, read, render_template,
                          sections, verify)
 from eddy_setup import ask, collect, number, yes
+from eddy_dashboard import dashboard_changes
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "printer_data" / "config"
@@ -119,6 +120,7 @@ class Plan:
         self.original_modes = {}
         self.modes = {}
         self.differing_macros = False
+        self.dashboards = {}
 
     def put(self, path, value, mode=None):
         old = self.original.setdefault(path, snapshot(path))
@@ -170,13 +172,17 @@ class Plan:
                 continue
             # A legacy support include is disabled as a unit. Compare its
             # macros as well, without writing through links to the checkout.
-            active = tree.by_name.get(sec.key, [])
-            for existing in active + tree.legacy_support.get(sec.key, []):
+            keys = [sec.key]
+            if sec.key in LEGACY_KEYS:
+                keys.append(LEGACY_KEYS[sec.key])
+            active = [entry for key in keys for entry in tree.by_name.get(key, ())]
+            legacy = [entry for key in keys for entry in tree.legacy_support.get(key, ())]
+            for existing in active + legacy:
                 if macro_body(existing) != macro_body(sec):
                     self.differing_macros = True
                     self.messages.append(f"Replace differing {existing.where} with the Wizard version")
-                    if sec.key == "gcode_macro set_z_from_probe":
-                        self.messages.append("SET_Z_FROM_PROBE defaults to automatic. Use METHOD=tap to request tap.")
+                    if sec.key == "gcode_macro _set_z_from_probe":
+                        self.messages.append("_SET_Z_FROM_PROBE defaults to automatic. Use METHOD=tap to request tap.")
             disabled.extend((existing, str(path)) for existing in active)
 
     def show(self, diff=False):
@@ -195,17 +201,19 @@ class Plan:
                 before = read(path).splitlines() if path.is_file() else []
                 print("\n".join(difflib.unified_diff(before, value.decode().splitlines(),
                                                      str(path), str(path), lineterm="")))
-        if not self.changes:
+        if not self.changes and not self.dashboards:
             print("Already installed. No changes required.")
 
     def apply(self, check):
-        if not self.changes:
+        if not self.changes and not self.dashboards:
             return
         folder = self.root / "eddy_wizard_backups"
         if folder.is_symlink():
             raise Problem(f"Backup folder must be local: {folder}")
         backup = folder / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         backup.mkdir(mode=0o700, parents=True)
+        for ui, (before, _) in self.dashboards.items():
+            (backup / (ui + "-macros.before.json")).write_text(json.dumps(before, indent=2), encoding="utf-8")
         manifest = {"actions": self.messages, "files": []}
         for i, path in enumerate(self.changes):
             old = self.original[path]
@@ -243,6 +251,19 @@ class Plan:
                 raise Problem(f"Restore these files from {backup}: {failed}")
             print("Rolled back all installer file changes.")
             raise
+        # A disconnected dashboard must not roll back a verified installation.
+        for ui, (before, after) in self.dashboards.items():
+            try:
+                check_printer(self.root / "printer.cfg")
+                if read_dashboard(ui) != before:
+                    raise Problem("Dashboard changed during review. Run Install / Repair again.")
+                moonraker("/server/database/item", "POST",
+                          {"namespace": ui, "key": "macros", "value": after})
+                if read_dashboard(ui) != after:
+                    raise Problem("Could not verify saved group.")
+                print(f"Updated {ui} Eddy group. Refresh the dashboard after Klipper restarts.")
+            except DASHBOARD_ERRORS as exc:
+                print(f"[WARN] {ui} group not verified. {exc} Review the dashboard or retry Install / Repair.")
 
 
 def build_plan(root, state, extras, inactive=(), guided=False, update=False, machine="unspecified"):
@@ -313,6 +334,10 @@ def build_plan(root, state, extras, inactive=(), guided=False, update=False, mac
         prefix += "# >>> Klipper Eddy Tap Wizard >>>\n" + INCLUDE + "\n# <<< Klipper Eddy Tap Wizard <<<\n\n"
         plan.messages.append("Activate [include eddy/eddy.cfg] in printer.cfg")
     edits[printer] = prefix + variables + main
+    for path, content in {**tree.files, **edits}.items():
+        updated = migrate_calls(path, content, plan.messages)
+        if updated != content:
+            edits[path] = updated
     for path in [dest] + [p for p in edits if p not in (dest, printer)] + [printer]:
         if edits[path] == tree.files.get(path):
             continue
@@ -321,7 +346,7 @@ def build_plan(root, state, extras, inactive=(), guided=False, update=False, mac
         plan.original[path] = tree.files[path].encode() if path in tree.files else None
         plan.put(path, edits[path].encode())
     if update and any(p in plan.changes for p in edits):
-        raise Problem("Update would change user configuration. Review via Install / Repair.")
+        raise Problem("Update needs to migrate user settings or macro calls. Run Install / Repair for review.")
     stores = {Path(os.path.expanduser(s.value("filename"))).resolve()
               for s in tree.by_name.get("save_variables", [])}
     stores.add(Path(os.path.expanduser(filename)).resolve())
@@ -339,11 +364,15 @@ def build_plan(root, state, extras, inactive=(), guided=False, update=False, mac
     return plan, lambda: verify(Tree(printer), expected, filename)
 
 
-def moonraker(endpoint, method="GET"):
+def moonraker(endpoint, method="GET", payload=None):
     """Use local Moonraker only. Never follow redirects or retry a restart."""
     connection = http.client.HTTPConnection("127.0.0.1", 7125, timeout=5)
     try:
-        connection.request(method, "/printer/" + endpoint)
+        url = endpoint if endpoint.startswith("/") else "/printer/" + endpoint
+        if payload is None:
+            connection.request(method, url)
+        else:
+            connection.request(method, url, json.dumps(payload), {"Content-Type": "application/json"})
         response = connection.getresponse()
         if response.status != 200:
             raise Problem(f"Moonraker returned HTTP {response.status}.")
@@ -355,13 +384,53 @@ def moonraker(endpoint, method="GET"):
         connection.close()
 
 
-def check_restart_target(printer):
+def check_printer(printer):
     info = moonraker("info")
-    if not isinstance(info, dict) or info.get("state") != "ready":
-        raise Problem("Klipper is not ready.")
-    config = info.get("config_file")
+    config = info.get("config_file") if isinstance(info, dict) else None
     if not isinstance(config, str) or not os.path.isabs(config) or Path(config).resolve() != printer:
         raise Problem("Moonraker could not confirm the same printer.cfg.")
+    return info
+
+
+DASHBOARD_ERRORS = (OSError, http.client.HTTPException, ValueError, RuntimeError, TypeError, KeyError)
+
+
+def read_dashboard(ui):
+    data = moonraker("/server/database/item?namespace=" + ui)["value"]
+    if not isinstance(data, dict):
+        raise Problem("Unrecognized Moonraker namespace.")
+    return data.get("macros", {})
+
+
+def plan_dashboards(plan):
+    try:
+        check_printer(plan.root / "printer.cfg")
+        namespaces = moonraker("/server/database/list")["namespaces"]
+        if not isinstance(namespaces, list):
+            raise Problem("Missing Moonraker namespace list.")
+    except DASHBOARD_ERRORS as exc:
+        plan.messages.append(f"Dashboard grouping skipped. {exc} Retry Install / Repair with Moonraker available.")
+        return
+    if not {"fluidd", "mainsail"}.intersection(namespaces):
+        plan.messages.append("No dashboard settings found. Open Fluidd or Mainsail and rerun Install / Repair.")
+    for ui in ("fluidd", "mainsail"):
+        if ui not in namespaces:
+            continue
+        try:
+            before = read_dashboard(ui)
+            after = dashboard_changes(ui, before)
+            if before != after:
+                plan.dashboards[ui] = (before, after)
+                plan.messages.append(f"Group EDDY_TAP_SETUP under Eddy in {ui}")
+            if ui == "mainsail" and after.get("mode") != "expert":
+                plan.messages.append("Mainsail Simple mode kept. To display Eddy, select Settings > Macros > Expert.")
+        except DASHBOARD_ERRORS as exc:
+            plan.messages.append(f"Skip {ui} grouping. {exc}")
+
+
+def check_restart_target(printer):
+    if check_printer(printer).get("state") != "ready":
+        raise Problem("Klipper is not ready.")
     result = moonraker("objects/query?print_stats=state&idle_timeout=state&pause_resume=is_paused")
     status = result.get("status") if isinstance(result, dict) else None
     if not isinstance(status, dict):
@@ -384,7 +453,7 @@ def offer_restart(printer, interactive):
             requested = True
             if moonraker("firmware_restart", "POST") != "ok":
                 raise Problem("Unexpected restart response.")
-            print("Moonraker accepted FIRMWARE_RESTART. Wait for Klipper to report Ready before EDDY_SETUP.")
+            print("Moonraker accepted FIRMWARE_RESTART. Wait for Klipper to report Ready before EDDY_TAP_SETUP.")
             return
     except (KeyboardInterrupt, EOFError):
         print()
@@ -393,7 +462,7 @@ def offer_restart(printer, interactive):
     if requested:
         print("Check Klipper status before retrying. The restart may already be in progress.")
     print("Configuration installed. If a restart is still needed, run FIRMWARE_RESTART in the "
-          "printer console when idle, before EDDY_SETUP.")
+          "printer console when idle, before EDDY_TAP_SETUP.")
 
 
 def main():
@@ -414,13 +483,14 @@ def main():
     try:
         plan, check = build_plan(args.root.resolve(), args.state.resolve(), args.extras.resolve(),
                                  args.inactive, guided, args.update, args.machine)
+        plan_dashboards(plan)
         plan.show(args.diff)
         if args.preview:
             if not args.diff and plan.changes:
                 print("For the full configuration diff, run bash install.sh --preview --diff")
             print("Preview only. No files changed.")
             return 0
-        if not plan.changes:
+        if not plan.changes and not plan.dashboards:
             return 0
         if args.yes and plan.differing_macros:
             raise Problem("Replacing customized macros requires final approval. Run Install / Repair without --yes.")

@@ -19,6 +19,17 @@ SLOTS = ("mcu eddy", "temperature_sensor eddy", "probe_eddy_current eddy",
          "temperature_probe eddy") + PORTABLE
 INCLUDE = "[include eddy/eddy.cfg]"
 MARKER = "Migrated by Eddy Tap Wizard"
+RENAMED = {name: "_" + name for name in (
+    "SET_Z_FROM_PROBE", "SAVE_EDDY_TAP_OFFSET", "EDDY_LDC_PREP", "EDDY_LDC_CALIBRATE",
+    "EDDY_CURRENT_PREP", "EDDY_CURRENT_CALIBRATE", "EDDY_TAP_CALIBRATE",
+    "EDDY_TEMP_CALIBRATE", "EDDY_SETUP_CANCEL", "EDDY_SETUP_LDC_CONTINUE",
+    "EDDY_CLEAR_CALIBRATION")}
+RENAMED["EDDY_SETUP"] = "EDDY_TAP_SETUP"
+LEGACY_KEYS = {"gcode_macro " + new.lower(): "gcode_macro " + old.lower()
+               for old, new in RENAMED.items()}
+OLD_COMMAND = re.compile(r"\b(" + "|".join(RENAMED) + r")\b", re.I)
+CALL_PREFIX = re.compile(r"(?:\bgcode_macro\s+|\bMACRO\s*=\s*|"
+                         r"\baction:prompt_(?:footer_)?button\s+[^|]*\|\s*)$", re.I)
 
 
 class Problem(ValueError):
@@ -184,9 +195,44 @@ def check_support(path):
     # A file named like a Wizard component can also contain unrelated macros.
     allowed = support_names(path.name)
     found = sections(path, read(path))
+    allowed.update(LEGACY_KEYS[k] for k in list(allowed) if k in LEGACY_KEYS)
     if not found or any(s.key not in allowed for s in found):
         raise Problem(f"Review custom content in {path} before replacing its include.")
     return found
+
+
+def migrate_calls(path, data, messages):
+    """Update literal G-code calls only. Preserve comments, headers and saved settings."""
+    lines = data.splitlines(True)
+    for sec in sections(path, data):
+        indent = None
+        for i in range(sec.start + 1, sec.end):
+            line = lines[i]
+            if not line.strip() or line.lstrip().startswith(("#", ";")):
+                continue
+            start = 0
+            if indent is None or len(line) - len(line.lstrip()) <= indent:
+                option = OPTION.match(line)
+                indent = None
+                if not option or not re.fullmatch(r"(?:\w+_)?gcode", option[2], re.I):
+                    continue
+                indent = len(option[1])
+                start = option.start(3)
+            code = re.split(r"[#;]", line[start:], maxsplit=1)[0]
+            if not OLD_COMMAND.search(code):
+                continue
+
+            def rewrite(match):
+                prefix = code[:match.start()]
+                old = match[0].upper()
+                if not prefix.strip() or CALL_PREFIX.search(prefix):
+                    messages.append(f"Update {path}:{i+1} {old} to {RENAMED[old]}")
+                    return RENAMED[old]
+                messages.append(f"Review possible reference to {old} at {path}:{i+1}")
+                return match[0]
+
+            lines[i] = line[:start] + OLD_COMMAND.sub(rewrite, code) + line[start+len(code):]
+    return "".join(lines)
 
 
 def support_names(name):
@@ -381,6 +427,9 @@ def choose_sections(tree, probe):
 
 
 def verify(tree, expected, filename):
+    for old in LEGACY_KEYS.values():
+        if tree.by_name.get(old):
+            raise Problem(f"Obsolete Wizard macro is still active: [{old}].")
     probe = tree.probe()
     if not probe or probe.path != tree.dest:
         raise Problem("Expected exactly one native probe in eddy/eddy.cfg.")

@@ -1,5 +1,6 @@
 """Render thermal G-code with Klipper's Jinja delimiters. Never execute it."""
 import configparser
+import re
 import unittest
 from pathlib import Path
 
@@ -19,11 +20,13 @@ class ThermalTest(unittest.TestCase):
                                  variable_start_string="{", variable_end_string="}",
                                  undefined=jinja2.StrictUndefined)
         cfg = configparser.RawConfigParser()
-        for filename in ("eddy_macros.cfg", "eddy_setup_wizard.cfg"):
+        for filename in ("eddy_macros.cfg", "eddy_setup_wizard.cfg",
+                         "templates/eddy_clear_calibration.cfg.template"):
             lines = (CONFIG / filename).read_text(encoding="utf-8").splitlines()
             cfg.read_string("\n".join(line.partition("#")[0] for line in lines))
-        cls.templates = {key.split()[1]: env.from_string(cfg.get(key, "gcode"))
-                         for key in cfg.sections()}
+        cls.bodies = {key.split()[1]: cfg.get(key, "gcode")
+                      for key in cfg.sections() if cfg.has_option(key, "gcode")}
+        cls.templates = {name: env.from_string(body) for name, body in cls.bodies.items()}
 
     def setUp(self):
         config = {"probe_eddy_current eddy": dict(tap_threshold="100", calibrate="data",
@@ -46,14 +49,29 @@ class ThermalTest(unittest.TestCase):
         return self.templates[macro].render(printer=self.printer, params=params, action_raise_error=fail)
 
     def test_guided_and_standalone(self):
-        self.assertIn("_EDDY_SETUP_TEMP_RUN TARGET=70", self.render("EDDY_SETUP", TARGET="70"))
-        self.assertIn("EDDY_TEMP_CALIBRATE TARGET=70", self.render("_EDDY_SETUP_TEMP_RUN", TARGET="70"))
-        with self.assertRaisesRegex(ValueError, "TARGET"):
-            self.render("EDDY_TEMP_CALIBRATE")
-        command = self.render("EDDY_TEMP_CALIBRATE", TARGET="70")
+        self.assertIn("_EDDY_SETUP_TEMP_RUN TARGET=80", self.render("EDDY_TAP_SETUP"))
+        self.assertIn("_EDDY_TEMP_CALIBRATE TARGET=80", self.render("_EDDY_SETUP_TEMP_RUN"))
+        self.assertIn("_EDDY_SETUP_TEMP_RUN TARGET=70", self.render("EDDY_TAP_SETUP", TARGET="70"))
+        self.assertIn("_EDDY_TEMP_CALIBRATE TARGET=70", self.render("_EDDY_SETUP_TEMP_RUN", TARGET="70"))
+        self.assertIn("TARGET=80.0 MANUAL_METHOD=tap", self.render("_EDDY_TEMP_CALIBRATE"))
+        for value in ("", "bad", "-1", "32", "nan", "inf"):
+            with self.assertRaisesRegex(ValueError, "TARGET"):
+                self.render("_EDDY_TEMP_CALIBRATE", TARGET=value)
+        command = self.render("_EDDY_TEMP_CALIBRATE", TARGET="70")
         self.assertIn("TEMPERATURE_PROBE_CALIBRATE PROBE=eddy TARGET=70.0 MANUAL_METHOD=tap", command)
         self.assertNotIn(" METHOD=tap", command)
-        self.assertIn("PROBE METHOD=tap", self.render("SET_Z_FROM_PROBE", METHOD="tap"))
+        self.assertIn("PROBE METHOD=tap", self.render("_SET_Z_FROM_PROBE", METHOD="tap"))
+
+    def test_only_one_button_and_no_missing_references(self):
+        self.assertEqual([name for name in self.templates if not name.startswith("_")], ["EDDY_TAP_SETUP"])
+        for name, body in self.bodies.items():
+            for command in re.findall(r"\b(?:_?EDDY_[A-Z_]+|_?SET_Z_FROM_PROBE|_?SAVE_EDDY_TAP_OFFSET|"
+                                      r"_RELOAD_Z_OFFSET_FROM_PROBE)\b", body):
+                self.assertIn(command, self.templates, name)
+        self.printer["save_variables"]["variables"]["eddy_setup_active"] = 1
+        self.assertIn("EDDY_TAP_SETUP TARGET=70", self.render("_EDDY_SETUP_AUTO_RESUME"))
+        self.assertIn("_EDDY_SETUP_CANCEL", self.render("EDDY_TAP_SETUP"))
+        self.assertIn("_EDDY_CLEAR_CALIBRATION_CONFIRM", self.render("_EDDY_CLEAR_CALIBRATION"))
 
     def test_forced_and_final_samples(self):
         self.temp["in_calibration"] = True

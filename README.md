@@ -328,7 +328,7 @@ Its default is zero.
 If first-layer tuning or Z babystepping later shows that a persistent Tap offset is needed, the project provides:
 
 ```text
-SAVE_EDDY_TAP_OFFSET
+_SAVE_EDDY_TAP_OFFSET
 ```
 
 which uses Klipper's:
@@ -414,7 +414,7 @@ position_min: -1
 Before running:
 
 ```text
-EDDY_SETUP
+EDDY_TAP_SETUP
 ```
 
 it is normal for a fresh configuration to have:
@@ -469,7 +469,7 @@ Setup complete
 The Wizard handles this progression through:
 
 ```text
-EDDY_SETUP
+EDDY_TAP_SETUP
 ```
 
 For upstream details, see:
@@ -587,7 +587,7 @@ For an interactive installation, select **Install / Repair**. Choose your machin
 
 After approval, the installer backs up changed files, installs the support files, centralizes applicable sections, and checks the active includes and sections again. If a write or final verification fails, it attempts to restore the previous files automatically.
 
-When an interactive install or update changes configuration or Python files, the installer offers **FIRMWARE_RESTART** after verification. Confirm only when the printer is idle and safe to reset. The installer checks local Moonraker at `127.0.0.1:7125` for the matching printer configuration and idle status before requesting a restart. Wait for Klipper to show **Ready** before running `EDDY_SETUP`.
+When an interactive install or update changes configuration or Python files, the installer offers **FIRMWARE_RESTART** after verification. Confirm only when the printer is idle and safe to reset. The installer checks local Moonraker at `127.0.0.1:7125` for the matching printer configuration and idle status before requesting a restart. Wait for Klipper to show **Ready** before running `EDDY_TAP_SETUP`.
 
 Enter skips the restart. Preview, unchanged installations and unattended `--yes` runs never send it. If skipped or Moonraker is unavailable, run `FIRMWARE_RESTART` in the printer console when idle. If the request timed out, check printer status before retrying. Restart problems leave the verified configuration in place.
 
@@ -667,7 +667,7 @@ This is enough to add the main guided Wizard and worker macros around an existin
 
 The following features require additional files and are covered separately under **Optional Full-Feature Manual Components**:
 
-- `EDDY_CLEAR_CALIBRATION`
+- `_EDDY_CLEAR_CALIBRATION`
 - `gcode_shell_command.py`
 
 ### Before You Begin
@@ -1006,12 +1006,12 @@ are available.
 Restart Klipper and confirm that these commands are recognized:
 
 ```text
-EDDY_SETUP
-EDDY_LDC_PREP
-EDDY_LDC_CALIBRATE
-EDDY_CURRENT_PREP
-EDDY_CURRENT_CALIBRATE
-EDDY_TAP_CALIBRATE
+EDDY_TAP_SETUP
+_EDDY_LDC_PREP
+_EDDY_LDC_CALIBRATE
+_EDDY_CURRENT_PREP
+_EDDY_CURRENT_CALIBRATE
+_EDDY_TAP_CALIBRATE
 ```
 
 If Klipper reports a duplicate config section, do **not** delete random sections.
@@ -1038,9 +1038,9 @@ are active through `eddy/eddy.cfg`.
 >
 > If the **Core Manual Install** is sufficient for what you are testing, stop there.
 
-#### A. `EDDY_CLEAR_CALIBRATION`
+#### A. `_EDDY_CLEAR_CALIBRATION`
 
-`EDDY_CLEAR_CALIBRATION` requires all of the following:
+`_EDDY_CLEAR_CALIBRATION` requires all of the following:
 
 ```text
 eddy_clear_calibration.cfg
@@ -1277,6 +1277,24 @@ It reports:
 
 ## 3. Using the Wizard
 
+### Dashboard and renamed commands
+
+The Wizard has one dashboard button, `EDDY_TAP_SETUP`. All other Wizard macros start with an underscore and remain callable from the console. Install / Repair backs up active files and updates direct calls, including both the macro name and any references in Wizard prompts. Review the plan before applying. Check slicer start and end G-code, other external scripts, and dynamically generated commands separately.
+
+The installer looks for Fluidd and Mainsail settings through local Moonraker on port 7125. When the printer configuration matches, it creates or reuses the Eddy category in Fluidd and the Eddy group in Mainsail. It saves the original macro settings with the configuration backups before applying changes. Preview only reads these settings. If a dashboard is missing or unavailable, open it and rerun Install / Repair after resolving connectivity or access issues.
+
+After a firmware restart, refresh the dashboard. Mainsail Simple mode still displays the setup button in the regular macro panel. To display groups, select **Settings → Macros → Expert**. Changing modes can hide ungrouped macros, so the installer leaves your current mode alone.
+
+| Previous command | Current command |
+| --- | --- |
+| EDDY_SETUP | EDDY_TAP_SETUP |
+| EDDY_TEMP_CALIBRATE | _EDDY_TEMP_CALIBRATE |
+| SET_Z_FROM_PROBE | _SET_Z_FROM_PROBE |
+| SAVE_EDDY_TAP_OFFSET | _SAVE_EDDY_TAP_OFFSET |
+| EDDY_CLEAR_CALIBRATION | _EDDY_CLEAR_CALIBRATION |
+
+All other previously visible calibration helpers now take a leading underscore. Existing print macros that call these helpers depend on the Wizard. Review those calls before uninstalling.
+
 <details>
 <summary><strong>Starting the Wizard</strong></summary>
 
@@ -1285,7 +1303,7 @@ It reports:
 After installation, start the guided setup from the Klipper console with:
 
 ```gcode
-EDDY_SETUP
+EDDY_TAP_SETUP
 ```
 
 If no thermal target is supplied, the Wizard defaults to **80°C**. The target can be adjusted from the Wizard before thermal calibration begins.
@@ -1293,13 +1311,13 @@ If no thermal target is supplied, the Wizard defaults to **80°C**. The target c
 To begin the Wizard with a specific starting target:
 
 ```gcode
-EDDY_SETUP TARGET=<temperature>
+EDDY_TAP_SETUP TARGET=<temperature>
 ```
 
 Example:
 
 ```gcode
-EDDY_SETUP TARGET=60
+EDDY_TAP_SETUP TARGET=60
 ```
 
 </details>
@@ -1321,8 +1339,8 @@ This stage prepares and calibrates the Eddy probe's LDC drive current.
 Relevant commands include:
 
 ```gcode
-EDDY_LDC_PREP
-EDDY_LDC_CALIBRATE
+_EDDY_LDC_PREP
+_EDDY_LDC_CALIBRATE
 ```
 
 The Wizard prompts the user through the required positioning and calibration process.
@@ -1339,8 +1357,8 @@ This stage performs the main native Klipper Eddy calibration.
 Relevant commands include:
 
 ```gcode
-EDDY_CURRENT_PREP
-EDDY_CURRENT_CALIBRATE
+_EDDY_CURRENT_PREP
+_EDDY_CURRENT_CALIBRATE
 ```
 
 This establishes the relationship between probe frequency and Z position.
@@ -1357,7 +1375,7 @@ This stage calibrates Eddy Tap behavior.
 Relevant command:
 
 ```gcode
-EDDY_TAP_CALIBRATE
+_EDDY_TAP_CALIBRATE
 ```
 
 The resulting Tap calibration is used for contact-based Z probing.
@@ -1371,16 +1389,17 @@ The resulting Tap calibration is used for contact-based Z probing.
 
 Thermal compensation is optional and depends on the probe hardware and temperature sensing available in the installation.
 
-The standalone macro requires an explicit `TARGET` in degrees Celsius. Use the maximum attainable Eddy coil temperature for your machine. The example below assumes the coil can reach 70°C.
+The standalone macro defaults to a coil temperature of **80°C**, just like a new guided session. Supply `TARGET` to override it. Choose the maximum attainable Eddy coil temperature for your machine. The second example assumes the coil can reach 70°C.
 
 ```gcode
-EDDY_TEMP_CALIBRATE TARGET=70
+_EDDY_TEMP_CALIBRATE
+_EDDY_TEMP_CALIBRATE TARGET=70
 ```
 
-The guided `EDDY_SETUP` workflow offers an adjustable coil target starting at 80°C for a new session. Start cold with a clean nozzle and the nozzle and probe coil both over the bed. The Wizard requests an automatic tap for each thermal sample. If a manual height prompt appears during this stage, abort and verify the installed Klipper and Wizard versions. Force Next Sample is only available during an active thermal calibration.
+The guided `EDDY_TAP_SETUP` workflow offers an adjustable coil target starting at 80°C for a new session. Start cold with a clean nozzle and the nozzle and probe coil both over the bed. The Wizard requests an automatic tap for each thermal sample. If a manual height prompt appears during this stage, abort and verify the installed Klipper and Wizard versions. Force Next Sample is only available during an active thermal calibration.
 
 > [!NOTE]
-> If a matching `[temperature_probe <name>]` is added **after** the main Eddy Z calibration was performed, rerun `EDDY_CURRENT_CALIBRATE` and `SAVE_CONFIG` before thermal calibration. Klipper must record `calibration_temp` for the matching temperature probe before `EDDY_TEMP_CALIBRATE` can proceed.
+> If a matching `[temperature_probe <name>]` is added **after** the main Eddy Z calibration was performed, rerun `_EDDY_CURRENT_CALIBRATE` and `SAVE_CONFIG` before thermal calibration. Klipper must record `calibration_temp` for the matching temperature probe before `_EDDY_TEMP_CALIBRATE` can proceed.
 
 The Wizard guides the user through the thermal calibration process when applicable.
 
@@ -1406,11 +1425,11 @@ After Klipper restarts, continue with the next Wizard step.
 Tap offset saving is handled with:
 
 ```gcode
-SAVE_EDDY_TAP_OFFSET
+_SAVE_EDDY_TAP_OFFSET
 SAVE_CONFIG
 ```
 
-`SAVE_EDDY_TAP_OFFSET` applies the current Tap Z offset to Klipper's pending configuration. `SAVE_CONFIG` then writes that value permanently and restarts Klipper.
+`_SAVE_EDDY_TAP_OFFSET` applies the current Tap Z offset to Klipper's pending configuration. `SAVE_CONFIG` then writes that value permanently and restarts Klipper.
 
 </details>
 
@@ -1422,7 +1441,7 @@ SAVE_CONFIG
 When the clear-calibration support files are installed, calibration can be cleared with:
 
 ```gcode
-EDDY_CLEAR_CALIBRATION
+_EDDY_CLEAR_CALIBRATION
 ```
 
 Individual setup stages can also be rerun directly using the corresponding Wizard commands.
@@ -1634,7 +1653,7 @@ The installer reads the active includes starting at `printer.cfg`. It treats com
 - Migrated lines remain between `Migrated by Eddy Tap Wizard` comments. An exact include is commented only if its target has no active content left or it is a replaced Wizard support include. Mixed files and wildcard includes remain active.
 - Install / Repair moves `[save_variables]` from the Eddy probe file to `printer.cfg` and preserves its filename. A section already in `printer.cfg` or a shared include stays there. If missing, the installer adds it to `printer.cfg`. Identical paths are consolidated. Different paths require an interactive choice. Unattended setup stops for review. The installer leaves the data files untouched.
 - The bundled Wizard files supply the active definitions for their macros. The final plan flags any differing definitions. On approval, the installer backs up and comments out matching originals or disables an obsolete Wizard include. Unrelated macros remain in place. An earlier installation that kept a custom definition needs Install / Repair. Unattended setup stops before replacing customized macros.
-- The bundled `SET_Z_FROM_PROBE` defaults to `METHOD=automatic`. Check any calls that relied on an old tap-only macro. Use `SET_Z_FROM_PROBE METHOD=tap` where you specifically require tap.
+- The bundled `_SET_Z_FROM_PROBE` defaults to `METHOD=automatic`. Check any calls that relied on an old tap-only macro. Use `_SET_Z_FROM_PROBE METHOD=tap` where you specifically require tap.
 - Headings and commented examples after a section stay in the original file. Inline comments and notes between migrated settings move with those settings.
 
 **Recovery.** Before applying the plan the installer creates a timestamped folder under `eddy_wizard_backups/`. The migration's `manifest.json` maps every changed path to its original backup or indicates a newly created file with `null`. For manual recovery, review any later edits, restore the listed originals together, and remove only newly created files that you have verified still belong to that installation. Full uninstall is a separate operation. It restores portable settings to `printer.cfg` and does not reactivate the commented Eddy hardware.

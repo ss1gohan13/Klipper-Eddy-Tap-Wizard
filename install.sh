@@ -341,6 +341,7 @@ if [[ "${DETECT_ONLY}" -eq 0 \
         "$SCRIPT_DIR/scripts/install_eddy.py" \
         "$SCRIPT_DIR/scripts/eddy_setup.py" \
         "$SCRIPT_DIR/scripts/eddy_config.py" \
+        "$SCRIPT_DIR/scripts/eddy_dashboard.py" \
         "${SRC_MACROS}" \
         "${SRC_WIZARD}" \
         "${SRC_TEMPLATE}" \

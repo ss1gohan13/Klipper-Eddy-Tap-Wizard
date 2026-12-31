@@ -18,7 +18,7 @@ timeout: 10.
 verbose: True
 
 
-[gcode_macro EDDY_CLEAR_CALIBRATION]
+[gcode_macro _EDDY_CLEAR_CALIBRATION]
 description: Clear saved Eddy calibration data and restart into an uncalibrated state
 gcode:
     {% set ns = namespace(probe="", count=0) %}
@@ -37,7 +37,7 @@ gcode:
         )}
     {% elif ns.count > 1 %}
         {action_raise_error(
-            "Multiple Eddy probes detected. EDDY_CLEAR_CALIBRATION currently supports one configured Eddy probe."
+            "Multiple Eddy probes detected. _EDDY_CLEAR_CALIBRATION currently supports one configured Eddy probe."
         )}
     {% endif %}
 

@@ -263,7 +263,7 @@ class Installer(unittest.TestCase):
         tree = Tree(self.main)
         self.assertEqual(tree.one("bed_mesh").value("zero_reference_position"), "117.5, 117.5")
         self.assertNotIn(self.legacy, tree.files)
-        self.assertIn("params.METHOD", tree.one("gcode_macro SET_Z_FROM_PROBE").text)
+        self.assertIn("params.METHOD", tree.one("gcode_macro _SET_Z_FROM_PROBE").text)
         self.assertIn("# [gcode_macro _RELOAD_Z_OFFSET_FROM_PROBE]", read(self.legacy))
         self.assertIn("#   PROBE METHOD=tap", read(self.legacy))
         self.assertFalse(self.plan()[0].changes)
@@ -292,7 +292,7 @@ class Installer(unittest.TestCase):
             self.assertFalse(path.is_symlink())
             self.assertEqual(path.stat().st_mode & 0o777, 0o444)
         self.assertTrue(self.dest.stat().st_mode & 0o200)
-        self.assertEqual(tree.one("gcode_macro SET_Z_FROM_PROBE").path, macros)
+        self.assertEqual(tree.one("gcode_macro _SET_Z_FROM_PROBE").path, macros)
         self.assertEqual(tree.one("gcode_macro _RELOAD_Z_OFFSET_FROM_PROBE").path, macros)
         self.assertEqual(tree.one("save_variables").path, self.main)
         self.assertEqual(macros.read_bytes(), before)
@@ -338,7 +338,7 @@ class Installer(unittest.TestCase):
         self.main.write_text(CUSTOM_TAP + unrelated + read(self.main))
         self.install()
         tree = Tree(self.main)
-        self.assertEqual(tree.one("gcode_macro SET_Z_FROM_PROBE").path.name, "eddy_macros.cfg")
+        self.assertEqual(tree.one("gcode_macro _SET_Z_FROM_PROBE").path.name, "eddy_macros.cfg")
         self.assertIn(unrelated, read(self.main))
         self.assertFalse(self.plan()[0].changes)
 
@@ -411,9 +411,9 @@ class Installer(unittest.TestCase):
         self.install()
         macros = self.dest.parent / "eddy_macros.cfg"
         full = macros.read_bytes()
-        filtered = (full[:full.index(b"[gcode_macro SET_Z_FROM_PROBE]")] +
+        filtered = (full[:full.index(b"[gcode_macro _SET_Z_FROM_PROBE]")] +
                     b"# Eddy Wizard: keep external [gcode_macro set_z_from_probe]\n" +
-                    full[full.index(b"[gcode_macro SAVE_EDDY_TAP_OFFSET]"):])
+                    full[full.index(b"[gcode_macro _SAVE_EDDY_TAP_OFFSET]"):])
         macros.chmod(0o644)
         macros.write_bytes(filtered)
         (self.state / "eddy_macros.installed.sha256").write_text(hashlib.sha256(filtered).hexdigest())
@@ -440,6 +440,46 @@ class Installer(unittest.TestCase):
         self.assertEqual(read(old), CUSTOM_TAP)
         self.assertNotIn(old, Tree(self.main).files)
         self.assertIn("# [include eddy_macros.cfg]", read(self.legacy))
+
+    def test_rename_existing_calls_without_touching_comments_or_saved_values(self):
+        self.legacy_layout()
+        self.legacy.write_text(read(self.legacy) + CUSTOM_TAP)
+        self.main.write_text("[include macros.cfg]\n" + read(self.main))
+        macros = self.root / "macros.cfg"
+        source = """[gcode_macro G29]
+gcode:
+    SET_Z_FROM_PROBE METHOD=tap  # SET_Z_FROM_PROBE stays in this comment
+    # EDDY_SETUP
+    M117 EDDY_SETUP
+[gcode_macro START_PRINT]
+gcode:
+    set_z_from_probe METHOD=tap
+    PROBE_EDDY_CURRENT_CALIBRATE CHIP=eddy
+    SET_GCODE_VARIABLE MACRO=EDDY_LDC_PREP VARIABLE=prepared VALUE=0
+    {% if printer["gcode_macro EDDY_CURRENT_PREP"].prepared %}
+        EDDY_SETUP TARGET=70
+    {% endif %}
+    RESPOND TYPE=command MSG="action:prompt_button Begin|EDDY_TEMP_CALIBRATE|primary"
+[delayed_gcode sample]
+gcode: EDDY_SETUP
+"""
+        macros.write_text(source)
+        plan, check = self.plan()
+        self.assertEqual(read(macros), source)
+        plan.apply(check)
+        result = read(macros)
+        self.assertEqual(result.count("_SET_Z_FROM_PROBE METHOD=tap"), 2)
+        for line in ("# SET_Z_FROM_PROBE stays", "# EDDY_SETUP", "M117 EDDY_SETUP",
+                     "PROBE_EDDY_CURRENT_CALIBRATE CHIP=eddy", "MACRO=_EDDY_LDC_PREP",
+                     'printer["gcode_macro _EDDY_CURRENT_PREP"]', 'EDDY_TAP_SETUP TARGET=70',
+                     "Begin|_EDDY_TEMP_CALIBRATE|", "gcode: EDDY_TAP_SETUP"):
+            self.assertIn(line, result)
+        tree = Tree(self.main)
+        self.assertIsNone(tree.one("gcode_macro SET_Z_FROM_PROBE"))
+        self.assertEqual(tree.one("gcode_macro _SET_Z_FROM_PROBE").path.name, "eddy_macros.cfg")
+        self.assertFalse(self.plan(update=True)[0].changes)
+        backup = next(self.root.glob("eddy_wizard_backups/*/*-macros.cfg.before"))
+        self.assertEqual(read(backup), source)
 
     def test_update_refreshes_read_only_macros_and_preserves_settings(self):
         self.legacy_layout()
@@ -660,7 +700,7 @@ class Installer(unittest.TestCase):
         self.assertFalse((self.state / "eddy_macros.installed.sha256").exists())
         tree = Tree(self.main)
         self.assertEqual(tree.one("save_variables").path, self.main)
-        self.assertIsNone(tree.one("gcode_macro SET_Z_FROM_PROBE"))
+        self.assertIsNone(tree.one("gcode_macro _SET_Z_FROM_PROBE"))
         self.assertIn("# [gcode_macro SET_Z_FROM_PROBE]", read(self.legacy))
         self.assertTrue(read(self.main).endswith(SAVED))
 
