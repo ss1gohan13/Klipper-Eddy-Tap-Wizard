@@ -1277,7 +1277,10 @@ It reports:
 
 ## 3. Using the Wizard
 
-### Dashboard and renamed commands
+<details>
+<summary><strong>Dashboard and Renamed Commands</strong></summary>
+
+<br>
 
 The Wizard has two dashboard buttons, `EDDY_TAP_SETUP` and `EDDY_CLEAR_CALIBRATION`. All other Wizard macros start with an underscore and remain callable from the console. Install / Repair backs up active files and updates direct calls, including both the macro name and any references in Wizard prompts. Review the plan before applying. Check slicer start and end G-code, other external scripts, and dynamically generated commands separately.
 
@@ -1295,6 +1298,8 @@ After a firmware restart, refresh the dashboard. Mainsail Simple mode still disp
 After LDC, Z and Tap calibration are saved, open `EDDY_TAP_SETUP` to choose a single stage. You can revisit LDC drive current, Z height, Tap threshold or the Tap offset. A matching temperature probe adds thermal calibration. Selecting a stage opens its instructions or confirmation. There is no need to clear all results first. The separate Clear Calibration button still requires confirmation.
 
 All other previously visible calibration helpers now take a leading underscore. Existing print macros that call these helpers depend on the Wizard. Review those calls before uninstalling.
+
+</details>
 
 <details>
 <summary><strong>Starting the Wizard</strong></summary>
@@ -1644,7 +1649,10 @@ Active configuration files are never skipped solely because they look like backu
 
 </details>
 
-### Configuration Migration
+<details>
+<summary><strong>Configuration Migration</strong></summary>
+
+<br>
 
 The installer reads the active includes starting at `printer.cfg`. It treats commented sections and Klipper's saved calibration block separately. Active Eddy-NG configurations, ambiguous probes, duplicate migration targets, missing exact include targets, and conflicting destination files need manual review before migration. Empty wildcard matches are allowed.
 
@@ -1664,6 +1672,8 @@ To run the offline tests on Linux using disposable configurations:
 ```bash
 python3 -B tests/test_installer.py -v
 ```
+
+</details>
 
 <details>
 <summary><strong>File Ownership & Updates</strong></summary>
